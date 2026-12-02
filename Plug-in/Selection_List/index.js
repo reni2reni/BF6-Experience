@@ -2,1795 +2,2203 @@
 (function () {
     "use strict";
 
-    const plugin = BF2042Portal.Plugins.getPlugin("Selection_List");
-    let observer = null;
-    let lastContextBlockId = null;
-    let lastContextBlock = null;
+    // BlockUtility: BF2042 Portal 用の独立ユーティリティプラグイン
+    const plugin = BF2042Portal.Plugins.getPlugin("BlockUtility");
+    let menusRegistered = false;
+    let wheelListenerAttached = false;
+    let fontControlTimer = null;
+    let minimapButton = null;
+    let searchButton = null;
+    let searchButtonResizeObserver = null;
+    let searchButtonMutationObserver = null; // ★これを追加
 
     function getPortalLanguage() {
-        const lang = (document?.documentElement?.lang || navigator?.language || "").toLowerCase();
-        return lang.startsWith("ja") ? "ja" : "en";
+        const candidates = [
+            document && document.documentElement ? document.documentElement.lang : "",
+            typeof navigator !== "undefined" ? navigator.language : ""
+        ];
+        const lang = candidates.find(v => typeof v === "string" && v.trim()) || "";
+        return lang.toLowerCase().startsWith("ja") ? "ja" : "en";
     }
 
-    function isJapanesePluginActive() {
+    // ===== 左側ブロックメニュー（Toolbox）の文字サイズ＆行高管理 =====
+    const TOOLBOX_FONT_SIZES = [10, 15, 20, 25];
+
+    function getToolboxFontSize() {
         try {
-            return !!(window.__BF2042Portal_JapanesePlugin && window.__BF2042Portal_JapanesePlugin.isEnabled?.());
+            const val = parseInt(localStorage.getItem("bf6-toolbox-font-size"), 10);
+            return Number.isFinite(val) ? Math.max(10, Math.min(25, val)) : 15;
         } catch (_) {
-            return false;
+            return 15;
         }
     }
 
-    function getWorkspace() {
-        try { return _Blockly?.getMainWorkspace?.() || null; } catch (_) { return null; }
+    function setToolboxFontSize(size) {
+        const clamped = Math.max(10, Math.min(25, size));
+        try { localStorage.setItem("bf6-toolbox-font-size", String(clamped)); } catch (_) { }
+        applyToolboxFontSize(clamped);
+        return clamped;
     }
 
-    function getBlockFromId(id) {
-        if (!id) return null;
-        try { return getWorkspace()?.getBlockById?.(String(id)) || null; } catch (_) { return null; }
-    }
-
-    function normalize(value) {
-        if (value === null || value === undefined) return "";
-        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value).trim();
-        return "";
-    }
-
-    function addUnique(out, seen, value) {
-        const s = normalize(value);
-        if (!s || seen.has(s)) return;
-        seen.add(s);
-        out.push(s);
-    }
-
-    function getFieldOptionPairs(field) {
-        if (!field) return [];
-        const candidates = [];
-        try {
-            if (typeof field.getOptions === "function") {
-                const value = field.getOptions(false);
-                if (Array.isArray(value)) candidates.push(value);
-            }
-        } catch (_) { }
-
-        for (const key of ["options_", "options", "menuGenerator_", "menuGenerator", "choices", "values"]) {
-            try {
-                const value = field[key];
-                if (Array.isArray(value)) candidates.push(value);
-                else if (typeof value === "function") {
-                    const generated = value.call(field);
-                    if (Array.isArray(generated)) candidates.push(generated);
-                }
-            } catch (_) { }
+    function applyToolboxFontSize(size) {
+        let style = document.getElementById("bf6-toolbox-font-style");
+        if (!style) {
+            style = document.createElement("style");
+            style.id = "bf6-toolbox-font-style";
+            document.head.appendChild(style);
         }
 
-        const out = [];
-        const seen = new Set();
-        for (const list of candidates) {
-            for (const option of list) {
-                let display = "";
-                let value = "";
-                if (Array.isArray(option)) {
-                    display = normalize(option[0]);
-                    value = normalize(option[1]);
-                } else if (option && typeof option === "object") {
-                    display = normalize(option.text || option.label || option.displayName || option.name || option.value);
-                    value = normalize(option.value || option.name || option.text || option.label || option.displayName);
-                } else {
-                    display = normalize(option);
-                    value = display;
-                }
-                if (!display && !value) continue;
-                const key = `${display}\u0000${value}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                out.push({ display: display || value, value: value || display });
-            }
-        }
-        return out;
-    }
+        let rowHeight = 24;
+        let padY = 2;
+        if (size <= 10) { rowHeight = 18; padY = 1; }
+        else if (size <= 15) { rowHeight = 23; padY = 2; }
+        else if (size <= 20) { rowHeight = 28; padY = 2; }
+        else { rowHeight = 34; padY = 3; }
 
-    function getFieldOptions(field) {
-        if (!field) return [];
-        const candidates = [];
-        try {
-            if (typeof field.getOptions === "function") {
-                const value = field.getOptions(false);
-                if (Array.isArray(value)) candidates.push(value);
-            }
-        } catch (_) { }
+        const iconSize = Math.max(10, Math.min(18, size - 2));
 
-        for (const key of ["options_", "options", "menuGenerator_", "menuGenerator", "choices", "values"]) {
-            try {
-                const value = field[key];
-                if (Array.isArray(value)) candidates.push(value);
-                else if (typeof value === "function") {
-                    const generated = value.call(field);
-                    if (Array.isArray(generated)) candidates.push(generated);
-                }
-            } catch (_) { }
-        }
-
-        const out = [];
-        const seen = new Set();
-        for (const list of candidates) {
-            for (const option of list) {
-                if (Array.isArray(option)) {
-                    addUnique(out, seen, option[0]);
-                } else if (option && typeof option === "object") {
-                    addUnique(out, seen, option.text);
-                    addUnique(out, seen, option.label);
-                    addUnique(out, seen, option.name);
-                    addUnique(out, seen, option.displayName);
-                    if (!out.length) addUnique(out, seen, option.value);
-                } else {
-                    addUnique(out, seen, option);
-                }
-            }
-        }
-        return out;
-    }
-
-    function getAllFields(block) {
-        const fields = [];
-        if (!block) return fields;
-        try {
-            if (Array.isArray(block.inputList)) {
-                for (const input of block.inputList) {
-                    if (Array.isArray(input?.fieldRow)) {
-                        for (const field of input.fieldRow) if (field) fields.push(field);
-                    }
-                }
-            }
-        } catch (_) { }
-        try {
-            if (typeof block.getFields === "function") {
-                const value = block.getFields();
-                if (Array.isArray(value)) fields.push(...value);
-            }
-        } catch (_) { }
-        return [...new Set(fields)];
-    }
-
-    function isLikelySelectionField(field, options) {
-        if (!field || options.length < 2) return false;
-        const name = normalize(field.name).toLowerCase();
-        const ctor = normalize(field.constructor?.name).toLowerCase();
-        const text = normalize(field.getText?.()).toLowerCase();
-        if (name === "value-1") return true;
-        if (ctor.includes("dropdown")) return true;
-        if (/selection|list|item|enum|type/.test(name)) return true;
-        if (/dropdown|select|selection|enum/.test(ctor)) return true;
-        if (text && options.some(v => normalize(v).toLowerCase() === text)) return true;
-        return false;
-    }
-
-    function findTargetSelectionField(block) {
-        if (!block) return null;
-        if (isRuleBlock(block)) {
-            const eventField = block.getField?.("EVENTTYPE");
-            if (eventField) return eventField;
-        }
-        const value1 = block.getField?.("VALUE-1");
-        if (value1 && typeof value1.setValue === "function") return value1;
-
-        const fields = getAllFields(block);
-        const candidates = [];
-        for (const field of fields) {
-            if (typeof field?.setValue !== "function") continue;
-            const pairs = getFieldOptionPairs(field);
-            if (!isLikelySelectionField(field, pairs.map(p => p.display)) || !pairs.length) continue;
-            candidates.push({ field, pairs });
-        }
-        candidates.sort((a, b) => {
-            const an = normalize(a.field?.name).toLowerCase();
-            const bn = normalize(b.field?.name).toLowerCase();
-            const ac = normalize(a.field?.constructor?.name).toLowerCase();
-            const bc = normalize(b.field?.constructor?.name).toLowerCase();
-            const ap = an === "value-1" || ac.includes("dropdown") ? 0 : 1;
-            const bp = bn === "value-1" || bc.includes("dropdown") ? 0 : 1;
-            return ap - bp;
-        });
-        return candidates[0]?.field || null;
-    }
-
-    function getCurrentSelectedValue(block) {
-        const liveBlock = getBlockFromId(block?.id) || block;
-        const field = findTargetSelectionField(liveBlock);
-        if (!field) return { value: "", text: "" };
-        const value = normalize(typeof field.getValue === "function" ? field.getValue() : "");
-        const text = normalize(typeof field.getText === "function" ? field.getText() : "");
-        return { value, text };
-    }
-
-    function applySelectionToBlock(block, pair) {
-        const liveBlock = getBlockFromId(block?.id) || block;
-        if (!liveBlock) return false;
-
-        const field = findTargetSelectionField(liveBlock);
-        if (!field || typeof field.setValue !== "function") return false;
-
-        const wantedOriginal = normalize(pair?.original);
-        const wantedDisplay = normalize(pair?.display);
-        const targetKeys = new Set(
-            [wantedOriginal, wantedDisplay].map(s => s.toLowerCase()).filter(Boolean)
-        );
-        if (!targetKeys.size) return false;
-
-        const optionPairs = getFieldOptionPairs(field);
-        let valueToSet = wantedOriginal || wantedDisplay;
-
-        for (const opt of optionPairs) {
-            const optVal = normalize(opt.value);
-            const optDisp = normalize(opt.display);
-            if (
-                (optVal && targetKeys.has(optVal.toLowerCase())) ||
-                (optDisp && targetKeys.has(optDisp.toLowerCase()))
-            ) {
-                valueToSet = optVal || optDisp;
-                break;
-            }
-        }
-
-        const Blockly = _Blockly || window.Blockly;
-        const oldValue = typeof field.getValue === "function" ? field.getValue() : undefined;
+        style.textContent = `
+          .blocklyToolboxDiv {
+            padding-top: 0px !important;
+          }
+          #bf6-toolbox-font-control-bar {
+            margin-top: 0px !important;
+            top: 0px !important;
+          }
+          .blocklyToolboxDiv,
+          .blocklyToolboxDiv * {
+            box-sizing: border-box !important;
+          }
+          .blocklyToolboxDiv [role="treeitem"],
+          .blocklyToolboxDiv .blocklyTreeRow,
+          .blocklyToolboxDiv .blocklyToolboxCategory,
+          .blocklyToolboxDiv .blocklyToolboxItem,
+          .blocklyToolboxDiv .blocklyTreeRowContentContainer {
+            height: ${rowHeight}px !important;
+            min-height: ${rowHeight}px !important;
+            max-height: ${rowHeight}px !important;
+            line-height: ${rowHeight}px !important;
+            padding-top: ${padY}px !important;
+            padding-bottom: ${padY}px !important;
+            margin-top: 0px !important;
+            margin-bottom: 0px !important;
+            display: flex !important;
+            align-items: center !important;
+          }
+          .blocklyToolboxDiv .blocklyTreeLabel {
+            font-size: ${size}px !important;
+            line-height: ${rowHeight}px !important;
+            padding: 0 !important;
+            margin: 0 !important;
+          }
+          .blocklyToolboxDiv .blocklyTreeIcon {
+            width: ${iconSize}px !important;
+            height: ${iconSize}px !important;
+            min-width: ${iconSize}px !important;
+            max-height: ${iconSize}px !important;
+            margin-right: 5px !important;
+            padding: 0 !important;
+          }
+          .blocklyToolboxDiv .blocklyTreeSeparator {
+            margin: 1px 0 !important;
+            height: 1px !important;
+          }
+        `;
 
         try {
-            field.setValue(valueToSet);
-            try { field.forceRerender?.(); } catch (_) { }
-            try { field.render?.(); } catch (_) { }
-            try { liveBlock.render?.(); } catch (_) { }
-            try { liveBlock.workspace?.resizeContents?.(); } catch (_) { }
-
-            const newValue = typeof field.getValue === "function" ? field.getValue() : valueToSet;
-            if (Blockly?.Events && oldValue !== newValue) {
-                try {
-                    const eventGroup = Blockly.Events.getGroup?.();
-                    if (!eventGroup && Blockly.Events.setGroup) Blockly.Events.setGroup(true);
-                    const changeEvent = Blockly.Events.Change
-                        ? new Blockly.Events.Change(liveBlock, "field", field.name || null, oldValue, newValue)
-                        : null;
-                    if (changeEvent && Blockly.Events.fire) Blockly.Events.fire(changeEvent);
-                    if (!eventGroup && Blockly.Events.setGroup) Blockly.Events.setGroup(false);
-                } catch (_) { }
-            }
-            return true;
-        } catch (err) {
-            console.error("[Selection_List] failed to apply selection to block", err);
-            return false;
-        }
-    }
-
-    function extractSelectionItems(block) {
-        const result = [];
-        const seen = new Set();
-        if (!block) return result;
-        const fields = getAllFields(block);
-        const fieldResults = [];
-        for (const field of fields) {
-            const options = getFieldOptions(field);
-            if (!isLikelySelectionField(field, options) || !options.length) continue;
-            fieldResults.push({ field, options });
-        }
-        fieldResults.sort((a, b) => {
-            const an = normalize(a.field?.name).toLowerCase();
-            const bn = normalize(b.field?.name).toLowerCase();
-            const ac = normalize(a.field?.constructor?.name).toLowerCase();
-            const bc = normalize(b.field?.constructor?.name).toLowerCase();
-            const ap = an === "value-1" || ac.includes("dropdown") ? 0 : 1;
-            const bp = bn === "value-1" || bc.includes("dropdown") ? 0 : 1;
-            return ap - bp;
-        });
-        for (const entry of fieldResults) for (const option of entry.options) addUnique(result, seen, option);
-        return result;
-    }
-
-    function getFieldText(block, fieldName) {
-        try {
-            const field = block?.getField?.(fieldName);
-            if (field) {
-                const value = typeof field.getText === "function" ? field.getText() : field.getValue?.();
-                return normalize(value);
-            }
-        } catch (_) { }
-        return "";
-    }
-
-    function getBaseVariableName(block) {
-        const group = getFieldText(block, "VALUE-0");
-        const type = normalize(block?.type || "");
-        const out = [];
-        if (group) {
-            const singular = group.endsWith("s") && group.length > 1 ? group.slice(0, -1) : group;
-            out.push(singular.toUpperCase());
-            out.push(group.toUpperCase());
-        }
-        if (type.endsWith("Item")) {
-            const base = type.slice(0, -4);
-            out.push(base.toUpperCase());
-        }
-        if (type === "MapsItem") out.unshift("MAP");
-        return [...new Set(out.filter(Boolean))][0] || "MAP";
-    }
-
-    function variableNameCandidates(block, suffix = "") {
-        const base = getBaseVariableName(block);
-        const names = [];
-        if (suffix) {
-            names.push(`${base}_${suffix}`);
-            names.push(`${base}${suffix}`);
-        } else {
-            names.push(base);
-        }
-        return names;
-    }
-
-    function findGlobalVariable(block, suffix = "") {
-        const ws = getWorkspace();
-        const candidates = variableNameCandidates(block, suffix);
-        try {
-            const vars = ws?.getAllVariables?.() || [];
-            for (const candidate of candidates) {
-                const hit = vars.find(v => normalize(v?.name).toUpperCase() === candidate.toUpperCase() && normalize(v?.type || "Global") === "Global");
-                if (hit) return { id: hit.getId?.() || hit.id || "", name: hit.name, type: "Global" };
-            }
-        } catch (_) { }
-        return { id: "", name: candidates[0] || "MAP", type: "Global" };
-    }
-
-    function makeId(prefix, index) {
-        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+=[]{};:,.?";
-        let s = prefix + String(index) + "_";
-        for (let i = 0; i < 18; i++) s += chars[Math.floor(Math.random() * chars.length)];
-        return s.slice(0, 22);
-    }
-
-    function getBlockPosition(block) {
-        try {
-            const xy = block?.getRelativeToSurfaceXY?.();
-            if (xy && Number.isFinite(xy.x) && Number.isFinite(xy.y)) return { x: xy.x, y: xy.y };
-        } catch (_) { }
-        return { x: 300, y: 300 };
-    }
-
-    function createLoadingStatus(total) {
-        const wrap = document.createElement("div");
-        wrap.setAttribute("data-selection-list-plugin", "loading-status");
-        Object.assign(wrap.style, {
-            position: "fixed",
-            left: "50%",
-            top: "50%",
-            transform: "translate(-50%, -50%)",
-            width: "360px",
-            padding: "18px 20px",
-            background: "rgba(20, 26, 28, .96)",
-            color: "#fff",
-            border: "1px solid #4b5a5d",
-            borderRadius: "6px",
-            boxShadow: "0 6px 24px rgba(0,0,0,.55)",
-            zIndex: "2147483647",
-            fontFamily: "sans-serif",
-            pointerEvents: "none"
-        });
-        const title = document.createElement("div");
-        title.className = "selection-list-loading-title";
-        title.style.marginBottom = "10px";
-        title.style.fontSize = "14px";
-        const bar = document.createElement("div");
-        Object.assign(bar.style, { height: "8px", background: "#303b3d", borderRadius: "4px", overflow: "hidden" });
-        const fill = document.createElement("div");
-        Object.assign(fill.style, { height: "100%", width: "0%", background: "#4da3ff", transition: "width .08s linear" });
-        bar.appendChild(fill);
-        const count = document.createElement("div");
-        count.className = "selection-list-loading-count";
-        count.style.marginTop = "8px";
-        count.style.fontSize = "12px";
-        count.style.textAlign = "center";
-        wrap.append(title, bar, count);
-        document.body.appendChild(wrap);
-        wrap._title = title;
-        wrap._fill = fill;
-        wrap._count = count;
-        wrap._total = total;
-        return wrap;
-    }
-
-    function updateLoadingStatus(el, done, total) {
-        if (!el) return;
-        const pct = total ? Math.min(100, Math.round(done * 100 / total)) : 100;
-        const ja = getPortalLanguage() === "ja";
-        el._title.textContent = ja ? "読み込み中…" : "Loading…";
-        el._fill.style.width = pct + "%";
-        el._count.textContent = ja ? `${done} / ${total} 件 (${pct}%)` : `${done} / ${total} items (${pct}%)`;
-    }
-
-    function removeLoadingStatus(el) {
-        try { el?.remove?.(); } catch (_) { }
-    }
-
-    async function buildClipboard(block, names) {
-        const MAX_ITEMS_PER_ARRAY = 256;
-        const pos = getBlockPosition(block);
-        const x = Number(pos.x.toFixed(6));
-        const itemType = normalize(block?.type) || "MapsItem";
-        const group = getFieldText(block, "VALUE-0");
-        const chunks = [];
-        const total = names.length;
-
-        for (let offset = 0, chunkIndex = 0; offset < names.length; offset += MAX_ITEMS_PER_ARRAY, chunkIndex++) {
-            const chunk = names.slice(offset, offset + MAX_ITEMS_PER_ARRAY);
-            const variable = names.length > MAX_ITEMS_PER_ARRAY
-                ? findGlobalVariable(block, chunkIndex + 1)
-                : findGlobalVariable(block);
-            const blocks = [];
-            const sourceIds = [];
-            const shouldCollapse = total > MAX_ITEMS_PER_ARRAY;
-            const connections = [];
-            let y = Number((pos.y + chunkIndex * 53 * Math.min(chunk.length, 256)).toFixed(6));
-            let previousId = null;
-
-            for (let localIndex = 0; localIndex < chunk.length; localIndex++) {
-                const name = chunk[localIndex];
-                const setId = makeId("SetVar", offset + localIndex);
-                const refId = makeId("VarRef", offset + localIndex);
-                const numId = makeId("Num", offset + localIndex);
-                const itemId = makeId("Item", offset + localIndex);
-                const setBlock = {
-                    type: "SetVariableAtIndex",
-                    id: setId,
-                    inputs: {
-                        "VALUE-0": {
-                            block: {
-                                type: "variableReferenceBlock",
-                                id: refId,
-                                extraState: { isObjectVar: false },
-                                fields: {
-                                    OBJECTTYPE: "Global",
-                                    VAR: {
-                                        id: variable.id || makeId("Var", chunkIndex),
-                                        name: variable.name,
-                                        type: "Global"
-                                    }
-                                }
-                            }
-                        },
-                        "VALUE-1": {
-                            block: {
-                                type: "Number",
-                                id: numId,
-                                fields: { NUM: localIndex }
-                            }
-                        },
-                        "VALUE-2": {
-                            block: {
-                                type: itemType,
-                                id: itemId,
-                                fields: {
-                                    "VALUE-0": group,
-                                    "VALUE-1": name
-                                }
-                            }
-                        }
-                    },
-                    _bf6Position: { x, y: Number((y + localIndex * 53).toFixed(6)) }
-                };
-                if (previousId) {
-                    const previous = blocks[blocks.length - 1];
-                    previous.next = { block: setBlock };
-                    connections.push({ from: previousId, to: setId });
-                }
-                blocks.push(setBlock);
-                sourceIds.push(setId);
-                previousId = setId;
-            }
-
-            const subroutineNumber = chunkIndex + 1;
-            const subroutineName = `SUB_${getBaseVariableName(block)}_${String(subroutineNumber).padStart(2, "0")}`;
-            const firstBlock = blocks[0] || null;
-            const subroutineId = makeId("Sub", subroutineNumber);
-            const subroutineBlock = {
-                type: "subroutineBlock",
-                id: subroutineId,
-                collapsed: shouldCollapse,
-                extraState: {
-                    subroutineName,
-                    parameters: []
-                },
-                fields: {
-                    SUBROUTINE_NAME: subroutineName
-                },
-                inputs: {
-                    ACTIONS: firstBlock ? { block: firstBlock } : {}
-                },
-                _bf6Position: { x, y: Number(y.toFixed(6)) }
-            };
-
-            chunks.push({
-                blocks: [subroutineBlock],
-                sourceIds: [subroutineId],
-                connections: [],
-                variableName: variable.name,
-                subroutineName,
-                itemCount: chunk.length
+            const items = document.querySelectorAll('.blocklyToolboxDiv [role="treeitem"], .blocklyToolboxDiv .blocklyTreeRow');
+            items.forEach(el => {
+                el.style.setProperty("height", rowHeight + "px", "important");
+                el.style.setProperty("min-height", rowHeight + "px", "important");
+                el.style.setProperty("max-height", rowHeight + "px", "important");
+                el.style.setProperty("padding-top", padY + "px", "important");
+                el.style.setProperty("padding-bottom", padY + "px", "important");
             });
-        }
-
-        const blocks = chunks.flatMap(c => c.blocks);
-        const sourceIds = chunks.flatMap(c => c.sourceIds);
-        const connections = chunks.flatMap(c => c.connections);
-        return {
-            _bf6MultiBlockClipboard: 1,
-            blocks,
-            sourceIds,
-            connections,
-            _selectionListChunks: chunks.map((c, i) => ({
-                index: i + 1,
-                variable: c.variableName,
-                count: c.itemCount || 0,
-                subroutine: c.subroutineName || ""
-            }))
-        };
+        } catch (_) { }
     }
 
-    async function copyToClipboard(text) {
-        const value = String(text ?? "");
+    function initToolboxFontControl() {
+        const tb = document.querySelector(".blocklyToolboxDiv");
+        if (!tb || document.getElementById("bf6-toolbox-font-control-bar")) return;
+
+        const isJa = getPortalLanguage() === "ja";
+        const bar = document.createElement("div");
+        bar.id = "bf6-toolbox-font-control-bar";
+        bar.style.cssText = `
+          display: flex !important;
+          align-items: center !important;
+          justify-content: space-between !important;
+          padding: 5px 10px !important;
+          background: rgb(22, 29, 30) !important;
+          border-bottom: 1px solid #3a4648 !important;
+          color: #fff !important;
+          font-size: 12px !important;
+          user-select: none !important;
+          box-sizing: border-box !important;
+          width: 100% !important;
+          flex-shrink: 0 !important;
+          position: sticky !important;
+          top: 0 !important;
+          z-index: 100 !important;
+        `;
+
+        const label = document.createElement("span");
+        label.style.cssText = "color: #9aa5a7; font-size: 11px;";
+        label.textContent = isJa ? "サイズ" : "Size";
+
+        const fGroup = document.createElement("div");
+        fGroup.style.cssText = "display: flex; align-items: center; gap: 6px;";
+
+        const valDisplay = document.createElement("span");
+        valDisplay.id = "bf6-toolbox-font-val";
+        valDisplay.style.cssText = "font-size: 12px; color: #66ccff; min-width: 32px; text-align: center; font-weight: bold;";
+        valDisplay.textContent = getToolboxFontSize() + "px";
+
+        const stepSize = (direction) => {
+            const cur = getToolboxFontSize();
+            let idx = TOOLBOX_FONT_SIZES.indexOf(cur);
+            if (idx === -1) {
+                idx = TOOLBOX_FONT_SIZES.reduce((prev, curr, i) => Math.abs(curr - cur) < Math.abs(TOOLBOX_FONT_SIZES[prev] - cur) ? i : prev, 0);
+            }
+            const nextIdx = Math.max(0, Math.min(TOOLBOX_FONT_SIZES.length - 1, idx + direction));
+            const next = setToolboxFontSize(TOOLBOX_FONT_SIZES[nextIdx]);
+            valDisplay.textContent = next + "px";
+        };
+
+        const createFBtn = (text, dir) => {
+            const b = document.createElement("button");
+            b.textContent = text;
+            b.style.cssText = "background:#2d3839;color:#fff;border:1px solid #556668;border-radius:3px;padding:2px 7px;cursor:pointer;font-size:11px;line-height:1.2;";
+            b.addEventListener("mouseenter", () => b.style.background = "#425355");
+            b.addEventListener("mouseleave", () => b.style.background = "#2d3839");
+            b.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                stepSize(dir);
+            });
+            return b;
+        };
+
+        fGroup.appendChild(createFBtn("◀", -1));
+        fGroup.appendChild(valDisplay);
+        fGroup.appendChild(createFBtn("▶", 1));
+
+        bar.appendChild(label);
+        bar.appendChild(fGroup);
+
+        tb.insertBefore(bar, tb.firstChild);
+    }
+
+    function startFontControlMonitor() {
+        applyToolboxFontSize(getToolboxFontSize());
+        initToolboxFontControl();
+        if (!fontControlTimer) {
+            fontControlTimer = setInterval(initToolboxFontControl, 500);
+        }
+    }
+
+    function stopFontControlMonitor() {
+        if (fontControlTimer) {
+            clearInterval(fontControlTimer);
+            fontControlTimer = null;
+        }
+
+        // コントローラーバーと追加スタイルの削除
+        const bar = document.getElementById("bf6-toolbox-font-control-bar");
+        if (bar) bar.remove();
+        const style = document.getElementById("bf6-toolbox-font-style");
+        if (style) style.remove();
+
+        // DOM要素に付与されたインラインスタイルをすべて消去してページデフォルトに戻す
         try {
-            if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText(value);
+            const items = document.querySelectorAll('.blocklyToolboxDiv [role="treeitem"], .blocklyToolboxDiv .blocklyTreeRow, .blocklyToolboxDiv .blocklyTreeLabel, .blocklyToolboxDiv .blocklyTreeIcon');
+            items.forEach(el => {
+                el.style.removeProperty("height");
+                el.style.removeProperty("min-height");
+                el.style.removeProperty("max-height");
+                el.style.removeProperty("line-height");
+                el.style.removeProperty("padding-top");
+                el.style.removeProperty("padding-bottom");
+                el.style.removeProperty("font-size");
+                el.style.removeProperty("width");
+            });
+        } catch (_) { }
+
+        // ワークスペースの再描画・再計算
+        const ws = _Blockly && _Blockly.getMainWorkspace ? _Blockly.getMainWorkspace() : null;
+        if (ws && typeof ws.resize === "function") ws.resize();
+        window.dispatchEvent(new Event("resize"));
+    }
+
+    // ===== サブルーチン関連処理 =====
+    function getSubroutineInstanceName(block) {
+        if (!block || block.type !== "subroutineInstanceBlock") return null;
+        try {
+            const field = typeof block.getField === "function" ? block.getField("SUBROUTINE_NAME") : null;
+            const value = field && typeof field.getValue === "function" ? field.getValue() : null;
+            if (value != null && String(value).trim() !== "") return String(value);
+        } catch (_) { }
+        const extraName = block.extraState && block.extraState.subroutineName;
+        return extraName != null && String(extraName).trim() !== "" ? String(extraName) : null;
+    }
+
+    function getSubroutineBlockName(block) {
+        if (!block || block.type !== "subroutineBlock") return null;
+        try {
+            const field = typeof block.getField === "function" ? block.getField("SUBROUTINE_NAME") : null;
+            const value = field && typeof field.getValue === "function" ? field.getValue() : null;
+            if (value != null && String(value).trim() !== "") return String(value);
+        } catch (_) { }
+        const extraName = block.extraState && block.extraState.subroutineName;
+        return extraName != null && String(extraName).trim() !== "" ? String(extraName) : null;
+    }
+
+    function centerOnBlock(block) {
+        if (!block) return false;
+        const ws = block.workspace || (_Blockly.getMainWorkspace && _Blockly.getMainWorkspace());
+        if (!ws) return false;
+        try {
+            if (typeof ws.centerOnBlock === "function" && block.id != null) {
+                ws.centerOnBlock(block.id);
                 return true;
             }
         } catch (_) { }
+        return false;
+    }
+
+    function selectAndCenter(block) {
+        if (!block) return false;
         try {
-            const ta = document.createElement("textarea");
-            ta.value = value;
-            ta.style.position = "fixed";
-            ta.style.left = "-9999px";
-            ta.style.top = "0";
-            ta.style.opacity = "0";
-            document.body.appendChild(ta);
-            ta.focus();
-            ta.select();
-            const ok = document.execCommand("copy");
-            ta.remove();
-            return !!ok;
+            if (typeof block.select === "function") {
+                block.select();
+            } else if (_Blockly.common && typeof _Blockly.common.setSelected === "function") {
+                _Blockly.common.setSelected(block);
+            } else {
+                return false;
+            }
+            centerOnBlock(block);
+            return true;
         } catch (_) {
             return false;
         }
     }
 
-    function createTextArrayClipboard(block, names) {
-        const MAX_ITEMS_PER_ARRAY = 256;
-        const pos = getBlockPosition(block);
-        const x = Number(pos.x.toFixed(6));
-        const base = getBaseVariableName(block);
-        const chunks = [];
-        for (let offset = 0, chunkIndex = 0; offset < names.length; offset += MAX_ITEMS_PER_ARRAY, chunkIndex++) {
-            const chunk = names.slice(offset, offset + MAX_ITEMS_PER_ARRAY);
-            const variableName = names.length > MAX_ITEMS_PER_ARRAY
-                ? `${base}_TEXT_${chunkIndex + 1}`
-                : `${base}_TEXT`;
-            const variable = findNamedGlobalVariable(variableName);
-            const setBlocks = [];
-            let previousId = null;
-
-            chunk.forEach((name, localIndex) => {
-                const setId = makeId("SetText", offset + localIndex);
-                const refId = makeId("TextVar", offset + localIndex);
-                const numId = makeId("TextNum", offset + localIndex);
-                const textId = makeId("Text", offset + localIndex);
-                const setBlock = {
-                    type: "SetVariableAtIndex",
-                    id: setId,
-                    inputs: {
-                        "VALUE-0": {
-                            block: {
-                                type: "variableReferenceBlock",
-                                id: refId,
-                                extraState: { isObjectVar: false },
-                                fields: {
-                                    OBJECTTYPE: "Global",
-                                    VAR: {
-                                        id: variable.id || makeId("TextVarId", chunkIndex),
-                                        name: variable.name,
-                                        type: "Global"
-                                    }
-                                }
-                            }
-                        },
-                        "VALUE-1": {
-                            block: {
-                                type: "Number",
-                                id: numId,
-                                fields: { NUM: localIndex }
-                            }
-                        },
-                        "VALUE-2": {
-                            block: {
-                                type: "Text",
-                                id: textId,
-                                fields: { TEXT: name }
-                            }
-                        }
-                    },
-                    _bf6Position: { x, y: Number((pos.y + localIndex * 53).toFixed(6)) }
-                };
-                if (previousId) setBlocks[setBlocks.length - 1].next = { block: setBlock };
-                setBlocks.push(setBlock);
-                previousId = setId;
-            });
-
-            const subroutineNumber = chunkIndex + 1;
-            const subroutineName = `SUB_${base}_TEXT${String(subroutineNumber).padStart(2, "0")}`;
-            const subroutineId = makeId("SubText", subroutineNumber);
-            chunks.push({
-                subroutine: {
-                    type: "subroutineBlock",
-                    id: subroutineId,
-                    collapsed: names.length > MAX_ITEMS_PER_ARRAY,
-                    extraState: { subroutineName, parameters: [] },
-                    fields: { SUBROUTINE_NAME: subroutineName },
-                    inputs: { ACTIONS: setBlocks[0] ? { block: setBlocks[0] } : {} },
-                    _bf6Position: { x, y: Number((pos.y + chunkIndex * 53 * 256).toFixed(6)) }
-                },
-                sourceId: subroutineId,
-                variableName: variable.name,
-                count: chunk.length,
-                subroutineName
-            });
-        }
-
-        return {
-            _bf6MultiBlockClipboard: 1,
-            blocks: chunks.map(c => c.subroutine),
-            sourceIds: chunks.map(c => c.sourceId),
-            connections: [],
-            _selectionListChunks: chunks.map((c, i) => ({
-                index: i + 1,
-                variable: c.variableName,
-                count: c.count,
-                subroutine: c.subroutineName
-            }))
-        };
-    }
-
-    function findNamedGlobalVariable(name) {
-        const ws = getWorkspace();
+    function getBlockCenter(block) {
+        if (!block || typeof block.getRelativeToSurfaceXY !== "function") return null;
         try {
-            const vars = ws?.getAllVariables?.() || [];
-            const hit = vars.find(v => normalize(v?.name).toUpperCase() === normalize(name).toUpperCase() && normalize(v?.type || "Global") === "Global");
-            if (hit) return { id: hit.getId?.() || hit.id || "", name: hit.name, type: "Global" };
-        } catch (_) { }
-        return { id: "", name, type: "Global" };
-    }
-
-    function copyViaPortalNative(block, names, targetFieldName = "VALUE-1") {
-        const ws = getWorkspace();
-        const Blockly = _Blockly || window.Blockly;
-        if (!ws || !Blockly?.serialization?.blocks?.append || !block || !Array.isArray(names) || !names.length) return false;
-
-        const tempBlocks = [];
-        let eventsDisabled = false;
-        try {
-            if (Blockly.Events?.disable) {
-                Blockly.Events.disable();
-                eventsDisabled = true;
-            }
-
-            const base = cloneJson(Blockly.serialization.blocks.save(block));
-            if (!base) return false;
-            try { if (base.next) delete base.next; } catch (_) { }
-
-            for (let i = 0; i < names.length; i++) {
-                const data = cloneJson(base);
-                if (!data) continue;
-                const wanted = normalize(names[i]);
-                let changed = false;
-                if (data.fields && Object.prototype.hasOwnProperty.call(data.fields, targetFieldName)) {
-                    data.fields[targetFieldName] = wanted;
-                    changed = true;
+            const pos = block.getRelativeToSurfaceXY();
+            let width = 0;
+            let height = 0;
+            try {
+                const rect = typeof block.getBoundingRectangle === "function"
+                    ? block.getBoundingRectangle() : null;
+                if (rect) {
+                    width = Number(rect.getWidth ? rect.getWidth() : rect.width) || 0;
+                    height = Number(rect.getHeight ? rect.getHeight() : rect.height) || 0;
                 }
-                const walkFields = obj => {
-                    if (!obj || typeof obj !== "object") return;
-                    if (Array.isArray(obj)) { obj.forEach(walkFields); return; }
-                    if (obj.fields && typeof obj.fields === "object" && Object.prototype.hasOwnProperty.call(obj.fields, targetFieldName)) {
-                        obj.fields[targetFieldName] = wanted;
-                        changed = true;
-                    }
-                    for (const v of Object.values(obj)) walkFields(v);
-                };
-                if (!changed) walkFields(data);
-                remapSerializedIds(data, `JListNative${i}`);
-
-                try {
-                    if (data.x !== undefined) delete data.x;
-                    if (data.y !== undefined) delete data.y;
-                    if (data._bf6Position) delete data._bf6Position;
-                } catch (_) { }
-
-                const created = Blockly.serialization.blocks.append(data, ws);
-                if (created) tempBlocks.push(created);
-            }
-
-            if (!tempBlocks.length) return false;
-
-            window.dispatchEvent(new CustomEvent("bf6-experience-manager-action", {
-                detail: {
-                    action: "copy-block",
-                    blockId: tempBlocks[0].id,
-                    selectedBlockIds: tempBlocks.map(b => String(b.id))
-                }
-            }));
-            return true;
-        } catch (error) {
-            console.error("[Selection_List] native copy failed", error);
-            return false;
-        } finally {
-            for (const temp of tempBlocks) {
-                try { temp.dispose?.(true, true); } catch (_) { }
-            }
-            if (eventsDisabled && Blockly.Events?.enable) Blockly.Events.enable();
-            try { ws.resizeContents?.(); } catch (_) { }
+            } catch (_) { }
+            return { x: Number(pos.x) + width / 2, y: Number(pos.y) + height / 2 };
+        } catch (_) {
+            return null;
         }
     }
 
-    async function copyPayloadAndAlert(block, payload, message) {
-        const text = JSON.stringify(payload, null, 2);
-        const ok = await copyToClipboard(text);
-        if (!ok) {
-            alert(getPortalLanguage() === "ja" ? "クリップボードへのコピーに失敗しました。" : "Failed to copy to clipboard.");
-            return false;
-        }
-        alert(message);
+    function getBlocksInVisualOrder(blocks) {
+        return blocks.slice().sort((a, b) => {
+            const pa = getBlockCenter(a);
+            const pb = getBlockCenter(b);
+            if (!pa && !pb) return 0;
+            if (!pa) return 1;
+            if (!pb) return -1;
+            if (Math.abs(pa.y - pb.y) > 1) return pa.y - pb.y;
+            return pa.x - pb.x;
+        });
+    }
+
+    const subroutineTargetCycle = new Map();
+
+    function goToSubroutineBlock(block) {
+        if (!block || block.type !== "subroutineInstanceBlock") return false;
+        const name = getSubroutineInstanceName(block);
+        if (!name) return false;
+
+        const ws = block.workspace || (_Blockly.getMainWorkspace && _Blockly.getMainWorkspace());
+        if (!ws || typeof ws.getAllBlocks !== "function") return false;
+
+        const targets = getBlocksInVisualOrder(ws.getAllBlocks(false).filter(candidate =>
+            candidate && candidate.type === "subroutineBlock" &&
+            getSubroutineBlockName(candidate) === name
+        ));
+        if (!targets.length) return false;
+
+        const key = String(block.id || name);
+        const previousId = subroutineTargetCycle.get(key);
+        let index = previousId
+            ? targets.findIndex(target => String(target.id) === String(previousId)) + 1
+            : 0;
+        if (index >= targets.length) index = 0;
+
+        const target = targets[index];
+        if (!selectAndCenter(target)) return false;
+        subroutineTargetCycle.set(key, target.id);
         return true;
     }
 
-    async function createParallel(block, names) {
-        const payload = await buildClipboard(block, names);
-        const count = Math.ceil(names.length / 256);
-        await copyPayloadAndAlert(block, payload,
-            getPortalLanguage() === "ja"
-                ? `${names.length}個を256個ずつ${count}個のサブルーチンに分けてクリップボードへコピーしました。`
-                : `Copied ${names.length} items into ${count} collapsed subroutines (256 per array).`);
-    }
+    function goToSubroutineSource(block) {
+        if (!block || block.type !== "subroutineBlock") return false;
+        const name = getSubroutineBlockName(block);
+        if (!name) return false;
 
-    async function createTextArray(block, names) {
-        const payload = createTextArrayClipboard(block, names);
-        const count = Math.ceil(names.length / 256);
-        await copyPayloadAndAlert(block, payload,
-            getPortalLanguage() === "ja"
-                ? `${names.length}個の名称をテキスト配列として${count}個の折りたたみサブルーチンにしてクリップボードへコピーしました。`
-                : `Copied ${names.length} names as text arrays in ${count} collapsed subroutines.`);
-    }
+        const ws = block.workspace || (_Blockly.getMainWorkspace && _Blockly.getMainWorkspace());
+        if (!ws || typeof ws.getAllBlocks !== "function") return false;
 
-    function extractSelectionItemPairs(block) {
-        const result = [];
-        const seen = new Set();
-        if (!block) return result;
-        const fields = getAllFields(block);
-        const fieldResults = [];
-        for (const field of fields) {
-            const options = getFieldOptionPairs(field);
-            if (!isLikelySelectionField(field, options.map(o => o.display)) || !options.length) continue;
-            fieldResults.push({ field, options });
-        }
-        fieldResults.sort((a, b) => {
-            const an = normalize(a.field?.name).toLowerCase();
-            const bn = normalize(b.field?.name).toLowerCase();
-            const ac = normalize(a.field?.constructor?.name).toLowerCase();
-            const bc = normalize(b.field?.constructor?.name).toLowerCase();
-            const ap = an === "value-1" || ac.includes("dropdown") ? 0 : 1;
-            const bp = bn === "value-1" || bc.includes("dropdown") ? 0 : 1;
-            return ap - bp;
-        });
-        for (const entry of fieldResults) {
-            for (const option of entry.options) {
-                const original = normalize(option.value || option.display);
-                const display = normalize(option.display || option.value);
-                if (!original && !display) continue;
-                const key = `${original}\u0000${display}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                result.push({ original, display });
-            }
-        }
-        return result;
-    }
-
-    async function createJapaneseTextArray(block, names) {
-        if (!isJapanesePluginActive()) return null;
-        const jpPlugin = window.__BF2042Portal_JapanesePlugin;
-        const progressBar = names.length > 256 ? createLoadingStatus(names.length) : null;
-        if (progressBar) updateLoadingStatus(progressBar, 0, names.length);
-        const translated = await jpPlugin.translateNames(names, progressBar, updateLoadingStatus);
-        if (progressBar) removeLoadingStatus(progressBar);
-
-        const MAX_ITEMS_PER_ARRAY = 256;
-        const pos = getBlockPosition(block);
-        const x = Number(pos.x.toFixed(6));
-        const base = getBaseVariableName(block);
-        const chunks = [];
-
-        for (let offset = 0, chunkIndex = 0; offset < translated.length; offset += MAX_ITEMS_PER_ARRAY, chunkIndex++) {
-            const chunk = translated.slice(offset, offset + MAX_ITEMS_PER_ARRAY);
-            const variableName = translated.length > MAX_ITEMS_PER_ARRAY
-                ? `${base}_TEXT_J_${chunkIndex + 1}`
-                : `${base}_TEXT_J`;
-            const variable = findNamedGlobalVariable(variableName);
-            const setBlocks = [];
-            chunk.forEach((name, localIndex) => {
-                const setBlock = {
-                    type: "SetVariableAtIndex",
-                    id: makeId("SetJa", offset + localIndex),
-                    inputs: {
-                        "VALUE-0": {
-                            block: {
-                                type: "variableReferenceBlock",
-                                id: makeId("JaVar", offset + localIndex),
-                                extraState: { isObjectVar: false },
-                                fields: {
-                                    OBJECTTYPE: "Global",
-                                    VAR: { id: variable.id || makeId("JaVarId", chunkIndex), name: variable.name, type: "Global" }
-                                }
-                            }
-                        },
-                        "VALUE-1": {
-                            block: {
-                                type: "Number",
-                                id: makeId("JaNum", offset + localIndex),
-                                fields: { NUM: localIndex }
-                            }
-                        },
-                        "VALUE-2": {
-                            block: {
-                                type: "Text",
-                                id: makeId("JaText", offset + localIndex),
-                                fields: { TEXT: name }
-                            }
-                        }
-                    },
-                    _bf6Position: { x, y: Number((pos.y + localIndex * 53).toFixed(6)) }
-                };
-                if (setBlocks.length) setBlocks[setBlocks.length - 1].next = { block: setBlock };
-                setBlocks.push(setBlock);
-            });
-            const subroutineNumber = chunkIndex + 1;
-            const subroutineName = `SUB_${base}_TEXT_J${String(subroutineNumber).padStart(2, "0")}`;
-            const subroutineId = makeId("SubJa", subroutineNumber);
-            chunks.push({
-                subroutine: {
-                    type: "subroutineBlock",
-                    id: subroutineId,
-                    collapsed: names.length > MAX_ITEMS_PER_ARRAY,
-                    extraState: { subroutineName, parameters: [] },
-                    fields: { SUBROUTINE_NAME: subroutineName },
-                    inputs: { ACTIONS: setBlocks[0] ? { block: setBlocks[0] } : {} },
-                    _bf6Position: { x, y: Number((pos.y + chunkIndex * 53 * 256).toFixed(6)) }
-                },
-                sourceId: subroutineId,
-                variableName: variable.name,
-                count: chunk.length,
-                subroutineName
-            });
-        }
-
-        return {
-            _bf6MultiBlockClipboard: 1,
-            blocks: chunks.map(c => c.subroutine),
-            sourceIds: chunks.map(c => c.sourceId),
-            connections: [],
-            _selectionListChunks: chunks.map((c, i) => ({ index: i + 1, variable: c.variableName, count: c.count, subroutine: c.subroutineName }))
-        };
-    }
-
-    async function createJapaneseArray(block, names) {
-        const payload = await createJapaneseTextArray(block, names);
-        if (!payload) return;
-        const count = Math.ceil(names.length / 256);
-        await copyPayloadAndAlert(block, payload,
-            getPortalLanguage() === "ja"
-                ? `${names.length}個を日本語名へ翻訳し、${count}個の折りたたみサブルーチンとしてクリップボードへコピーしました。`
-                : `Translated ${names.length} names to Japanese and copied them into ${count} subroutine(s).`);
-    }
-
-    function exportTextFile(block, names) {
-        const group = getFieldText(block, "VALUE-0") || getBaseVariableName(block);
-        const filename = `${group}_list.txt`;
-        const text = names.join("\r\n") + "\r\n";
-        try {
-            const blob = new Blob(["\uFEFF", text], { type: "text/plain;charset=utf-8" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = filename;
-            a.style.display = "none";
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            alert(getPortalLanguage() === "ja"
-                ? `${names.length}個の名称を「${filename}」へ出力しました。`
-                : `Exported ${names.length} names to "${filename}".`);
-        } catch (_) {
-            alert(getPortalLanguage() === "ja" ? "テキストファイルの出力に失敗しました。" : "Failed to export the text file.");
-        }
-    }
-
-    function cloneJson(value) {
-        try { return JSON.parse(JSON.stringify(value)); } catch (_) { return null; }
-    }
-
-    function remapSerializedIds(root, seed) {
-        const idMap = new Map();
-        const makeUniqueId = oldId => {
-            const key = String(oldId || "");
-            if (!key) return makeId(seed, idMap.size);
-            if (!idMap.has(key)) idMap.set(key, makeId(seed, idMap.size));
-            return idMap.get(key);
-        };
-        const visit = value => {
-            if (!value || typeof value !== "object") return;
-            if (Array.isArray(value)) { value.forEach(visit); return; }
-            if (Object.prototype.hasOwnProperty.call(value, "id")) value.id = makeUniqueId(value.id);
-            for (const child of Object.values(value)) visit(child);
-        };
-        visit(root);
-        return root;
-    }
-
-    async function openJListSelect(block, pairs) {
-        removeJListSelectPanel();
-        const jpActive = isJapanesePluginActive();
-
-        const overlay = document.createElement("div");
-        overlay.setAttribute("data-selection-list-plugin", "jlist-overlay");
-        Object.assign(overlay.style, {
-            position: "fixed", inset: "0", zIndex: "2147483646",
-            background: "transparent", display: "block",
-            padding: "0", boxSizing: "border-box", pointerEvents: "none"
-        });
-
-        const panel = document.createElement("div");
-        panel.setAttribute("data-selection-list-plugin", "jlist-panel");
-        const JLIST_LAYOUT_KEY = "selection_list_jlistselect_layout_v1";
-        let savedLayout = null;
-        try { savedLayout = JSON.parse(localStorage.getItem(JLIST_LAYOUT_KEY) || "null"); } catch (_) { }
-        const defaultWidth = Math.max(420, Math.round(window.innerWidth * 0.5));
-        const defaultHeight = Math.max(300, window.innerHeight - 24);
-        const initialWidth = Number.isFinite(savedLayout?.width) ? Math.max(420, Math.min(savedLayout.width, window.innerWidth - 8)) : defaultWidth;
-        const initialHeight = Number.isFinite(savedLayout?.height) ? Math.max(300, Math.min(savedLayout.height, window.innerHeight - 8)) : defaultHeight;
-        const initialLeft = Number.isFinite(savedLayout?.left) ? Math.max(0, Math.min(savedLayout.left, window.innerWidth - initialWidth)) : Math.round((window.innerWidth - initialWidth) / 2);
-        const initialTop = Number.isFinite(savedLayout?.top) ? Math.max(0, Math.min(savedLayout.top, window.innerHeight - initialHeight)) : 0;
-        Object.assign(panel.style, {
-            width: `${initialWidth}px`, height: `${initialHeight}px`, maxWidth: "none", maxHeight: "none",
-            left: `${initialLeft}px`, top: `${initialTop}px`,
-            display: "flex", flexDirection: "column", boxSizing: "border-box",
-            background: "#15191b", color: "#f2f2f2",
-            border: "1px solid #3a4648",
-            pointerEvents: "auto",
-            boxShadow: "0 0 28px rgba(0,0,0,.65)", overflow: "hidden", fontFamily: "Arial, sans-serif", position: "fixed", margin: "0"
-        });
-        const saveLayout = () => {
-            const r = panel.getBoundingClientRect();
-            try { localStorage.setItem(JLIST_LAYOUT_KEY, JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) })); } catch (_) { }
-        };
-
-        const header = document.createElement("div");
-        Object.assign(header.style, { flex: "0 0 auto", padding: "12px 16px 10px", borderBottom: "1px solid #394447", background: "#1d2426" });
-
-        const titleRow = document.createElement("div");
-        Object.assign(titleRow.style, { display: "flex", alignItems: "center", gap: "10px", marginBottom: "9px" });
-        const title = document.createElement("div");
-        const blockTypeName = normalize(block?.type || "");
-        const ruleMode = isRuleBlock(block);
-        const ruleEventType = ruleMode ? getRuleEventType(block) : "";
-        title.textContent = ruleMode
-            ? `List → ListSelect  |  EVENTTYPE: ${ruleEventType}`
-            : (blockTypeName ? `List → ListSelect  |  ${blockTypeName}` : "List → ListSelect");
-        title.title = ruleMode ? `EVENTTYPE: ${ruleEventType}` : (blockTypeName || "List → ListSelect");
-        Object.assign(title.style, { fontSize: "18px", fontWeight: "700", flex: "1", cursor: "move", userSelect: "none", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-
-        const displayButton = document.createElement("button");
-        displayButton.type = "button";
-        Object.assign(displayButton.style, {
-            flex: "0 0 auto", height: "30px", padding: "0 11px", border: "1px solid #4a595c",
-            borderRadius: "4px", background: "#20282a", color: "#d7dddd", fontSize: "12px",
-            cursor: "pointer", whiteSpace: "nowrap"
-        });
-        if (!jpActive) {
-            displayButton.style.display = "none";
-        }
-
-        const countLabel = document.createElement("div");
-        Object.assign(countLabel.style, { fontSize: "12px", color: "#aab6b9", minWidth: "120px", textAlign: "right" });
-
-        const copySelectedButton = document.createElement("button");
-        copySelectedButton.type = "button";
-        copySelectedButton.textContent = "Copy selected (0)";
-        Object.assign(copySelectedButton.style, {
-            flex: "0 0 auto", height: "30px", padding: "0 11px", border: "1px solid #4a595c",
-            borderRadius: "4px", background: "#20282a", color: "#d7dddd", fontSize: "12px",
-            cursor: "pointer", whiteSpace: "nowrap", opacity: "0.55"
-        });
-        copySelectedButton.title = "Copy selected items. Shift+click = range, Ctrl/Cmd+click = individual selection.";
-        const closeButton = document.createElement("button");
-        closeButton.type = "button";
-        closeButton.textContent = "✕";
-        Object.assign(closeButton.style, {
-            flex: "0 0 auto", width: "32px", height: "30px", padding: "0", border: "1px solid #4a595c",
-            borderRadius: "4px", background: "#20282a", color: "#d7dddd", fontSize: "17px", lineHeight: "28px", cursor: "pointer"
-        });
-        closeButton.title = "Close";
-        closeButton.addEventListener("mouseenter", () => closeButton.style.background = "#3a2424");
-        closeButton.addEventListener("mouseleave", () => closeButton.style.background = "#20282a");
-        closeButton.addEventListener("click", () => removeJListSelectPanel());
-        titleRow.appendChild(title);
-        titleRow.appendChild(displayButton);
-        titleRow.appendChild(copySelectedButton);
-        titleRow.appendChild(countLabel);
-        titleRow.appendChild(closeButton);
-
-        let panelCollapsed = false;
-        let titleClickStartX = 0;
-        let titleClickStartY = 0;
-        let titleClickMoved = false;
-        const setPanelCollapsed = collapsed => {
-            panelCollapsed = !!collapsed;
-            search.style.display = panelCollapsed ? "none" : "";
-            list.style.display = panelCollapsed ? "none" : "";
-            resizeStrip.style.display = panelCollapsed ? "none" : "";
-            titleRow.style.marginBottom = panelCollapsed ? "0" : "9px";
-            if (panelCollapsed) {
-                panel.dataset.expandedHeight = panel.style.height || "";
-                panel.style.height = "auto";
-                panel.style.minHeight = "0";
-                panel.style.maxHeight = "none";
-            } else {
-                panel.style.minHeight = "";
-                const savedHeight = panel.dataset.expandedHeight;
-                if (savedHeight) panel.style.height = savedHeight;
-            }
-        };
-        titleRow.addEventListener("mousedown", event => {
-            titleClickStartX = event.clientX;
-            titleClickStartY = event.clientY;
-            titleClickMoved = false;
-        }, true);
-        titleRow.addEventListener("mousemove", event => {
-            if (Math.abs(event.clientX - titleClickStartX) > 4 || Math.abs(event.clientY - titleClickStartY) > 4) {
-                titleClickMoved = true;
-            }
-        }, true);
-        titleRow.addEventListener("click", event => {
-            if (titleClickMoved) return;
-            if (event.target === closeButton || event.target === displayButton || event.target === copySelectedButton) return;
-            setPanelCollapsed(!panelCollapsed);
-        }, false);
-
-        const search = document.createElement("input");
-        search.type = "search";
-        Object.assign(search.style, {
-            width: "100%", boxSizing: "border-box", padding: "9px 11px", border: "1px solid #4a595c",
-            borderRadius: "3px", outline: "none", background: "#0e1213", color: "#fff", fontSize: "15px"
-        });
-        search.addEventListener("focus", () => search.style.borderColor = "#789096");
-        search.addEventListener("blur", () => search.style.borderColor = "#4a595c");
-        header.appendChild(titleRow);
-        header.appendChild(search);
-
-        const list = document.createElement("div");
-        Object.assign(list.style, { flex: "1 1 auto", minHeight: "0", overflowY: "auto", overflowX: "hidden", padding: "4px 0 24px", background: "#111516" });
-        const empty = document.createElement("div");
-        empty.textContent = "No matching list items.";
-        Object.assign(empty.style, { padding: "24px 18px", color: "#9da9ac", display: "none" });
-        list.appendChild(empty);
-
-        const rows = [];
-        const selectedOriginals = new Set();
-        let lastSelectedOriginal = null;
-        let displayMode = jpActive ? "jaen" : "en";
-
-        let initialScrollDone = false;
-
-        const currentSel = getCurrentSelectedValue(block);
-        const currentKeys = new Set(
-            [currentSel.value, currentSel.text].map(s => s.toLowerCase()).filter(Boolean)
+        const sources = ws.getAllBlocks(false).filter(candidate =>
+            candidate && candidate.type === "subroutineInstanceBlock" &&
+            getSubroutineInstanceName(candidate) === name
         );
-        if (currentKeys.size) {
-            for (const pair of pairs) {
-                const orig = normalize(pair.original || pair.display);
-                const disp = normalize(pair.display || pair.original);
-                const jp = normalize(pair.japanese);
-                if (
-                    (orig && currentKeys.has(orig.toLowerCase())) ||
-                    (disp && currentKeys.has(disp.toLowerCase())) ||
-                    (jp && currentKeys.has(jp.toLowerCase()))
-                ) {
-                    selectedOriginals.add(orig);
-                    lastSelectedOriginal = orig;
-                    break;
-                }
+        if (!sources.length) return false;
+
+        const sourcePos = getBlockCenter(block);
+        let target = null;
+        let bestDistance = Infinity;
+        for (const source of sources) {
+            const pos = getBlockCenter(source);
+            if (!sourcePos || !pos) continue;
+            const dx = pos.x - sourcePos.x;
+            const dy = pos.y - sourcePos.y;
+            const distance = dx * dx + dy * dy;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                target = source;
             }
         }
-
-        const sortedPairs = () => {
-            const copy = [...pairs];
-            if (!jpActive || displayMode === "enja" || displayMode === "en") {
-                return copy.sort((a, b) => normalize(a.original || a.display).localeCompare(normalize(b.original || b.display), "en", { numeric: true, sensitivity: "base" }));
-            }
-            return copy.sort((a, b) => {
-                const aa = normalize(a.japanese || a.original || a.display);
-                const bb = normalize(b.japanese || b.original || b.display);
-                const aLatin = /^[A-Za-z0-9]/.test(aa), bLatin = /^[A-Za-z0-9]/.test(bb);
-                if (aLatin !== bLatin) return aLatin ? -1 : 1;
-                return aa.localeCompare(bb, "ja", { numeric: true, sensitivity: "base" });
-            });
-        };
-
-        const modeLabels = {
-            jaen: "Display: Japanese | English",
-            enja: "Display: English | Japanese"
-        };
-        const modePlaceholders = {
-            jaen: ruleMode ? `EVENTTYPE: ${ruleEventType} のみ検索…` : "Search Japanese / original name…",
-            enja: ruleMode ? `Search only EVENTTYPE: ${ruleEventType}…` : "Search original name / Japanese…",
-            en: ruleMode ? `Search EVENTTYPE: ${ruleEventType}…` : "Search item name…"
-        };
-
-        const updateDisplay = () => {
-            if (jpActive) {
-                displayButton.textContent = modeLabels[displayMode];
-                search.placeholder = modePlaceholders[displayMode];
-            } else {
-                search.placeholder = modePlaceholders["en"];
-            }
-
-            const q = normalize(search.value).toLowerCase();
-            const sorted = sortedPairs();
-            rows.forEach(row => row.el.remove());
-            rows.length = 0;
-
-            for (const pair of sorted) {
-                const original = normalize(pair.original || pair.display);
-                const display = normalize(pair.display || pair.original);
-                const japanese = normalize(pair.japanese || original);
-                const row = document.createElement("div");
-                Object.assign(row.style, { display: "flex", alignItems: "center", minHeight: "42px", padding: "7px 16px", boxSizing: "border-box", borderBottom: "1px solid #273032", cursor: "pointer", gap: "14px", userSelect: "none" });
-
-                if (!jpActive) {
-                    const single = document.createElement("div");
-                    single.textContent = display || original;
-                    Object.assign(single.style, { flex: "1 1 100%", minWidth: "0", fontSize: "15px", fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-                    row.appendChild(single);
-                } else {
-                    const left = document.createElement("div");
-                    const right = document.createElement("div");
-                    if (displayMode === "jaen") {
-                        left.textContent = japanese;
-                        right.textContent = display || original;
-                    } else {
-                        left.textContent = display || original;
-                        right.textContent = japanese;
-                    }
-                    Object.assign(left.style, { flex: "1 1 50%", minWidth: "0", fontSize: "15px", fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-                    Object.assign(right.style, { flex: "1 1 50%", minWidth: "0", fontSize: "15px", color: "#d1d9da", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-                    row.appendChild(left);
-                    row.appendChild(right);
-                }
-
-                const refreshRowSelection = () => {
-                    const selected = selectedOriginals.has(original);
-                    row.style.background = selected ? "#2459a6" : "transparent";
-                    row.style.color = selected ? "#ffffff" : "";
-                    row.setAttribute("aria-selected", selected ? "true" : "false");
-                };
-                row._selectionOriginal = original;
-                row._refreshSelection = refreshRowSelection;
-                row.addEventListener("mouseenter", () => {
-                    if (!selectedOriginals.has(original)) row.style.background = "#263235";
-                });
-                row.addEventListener("mouseleave", () => {
-                    refreshRowSelection();
-                });
-                row.addEventListener("click", (event) => {
-                    const isRange = event.shiftKey;
-                    const isToggle = event.ctrlKey || event.metaKey;
-                    if (isRange || isToggle) {
-                        const visibleRows = rows.filter(r => r.el.style.display !== "none");
-                        const clickedIndex = visibleRows.findIndex(r => r.original === original);
-                        if (isRange && lastSelectedOriginal !== null) {
-                            const anchorIndex = visibleRows.findIndex(r => r.original === lastSelectedOriginal);
-                            if (anchorIndex >= 0 && clickedIndex >= 0) {
-                                const start = Math.min(anchorIndex, clickedIndex);
-                                const end = Math.max(anchorIndex, clickedIndex);
-                                for (let i = start; i <= end; i++) selectedOriginals.add(visibleRows[i].original);
-                            } else {
-                                selectedOriginals.add(original);
-                            }
-                        } else if (isToggle) {
-                            if (selectedOriginals.has(original)) selectedOriginals.delete(original);
-                            else selectedOriginals.add(original);
-                        }
-                        lastSelectedOriginal = original;
-                        rows.forEach(r => r._refreshSelection?.());
-                        updateSelectedCount();
-                        return;
-                    }
-
-                    selectedOriginals.clear();
-                    selectedOriginals.add(original);
-                    lastSelectedOriginal = original;
-                    rows.forEach(r => r._refreshSelection?.());
-                    updateSelectedCount();
-
-                    const ok = applySelectionToBlock(block, { original, display: normalize(pair.display || pair.original) });
-                    if (ok) {
-                        row.style.background = "#276749";
-                        row.style.color = "#ffffff";
-                        setTimeout(() => { if (row.isConnected) row._refreshSelection?.(); }, 220);
-                    } else {
-                        alert(getPortalLanguage() === "ja" ? "ブロックの選択項目を変更できませんでした。" : "Failed to update the block's selection.");
-                    }
-                });
-                list.appendChild(row);
-                const searchText = jpActive ? `${japanese} ${display} ${original}` : `${display} ${original}`;
-                rows.push({ el: row, original, searchText: searchText.toLowerCase(), _refreshSelection: refreshRowSelection });
-                refreshRowSelection();
-            }
-
-            let visible = 0;
-            for (const row of rows) {
-                const hit = !q || row.searchText.includes(q);
-                row.el.style.display = hit ? "flex" : "none";
-                if (hit) visible++;
-            }
-            empty.style.display = visible ? "none" : "block";
-            countLabel.textContent = `${sorted.length} items`;
-            updateSelectedCount();
-            if (!initialScrollDone) {
-                initialScrollDone = true;
-                const targetRow = rows.find(r => r.el.style.display !== "none" && selectedOriginals.has(r.original));
-                if (targetRow) {
-                    requestAnimationFrame(() => {
-                        targetRow.el.scrollIntoView({ block: "center", behavior: "auto" });
-                    });
-                }
-            }
-        };
-
-        function updateSelectedCount() {
-            const selectedCount = selectedOriginals.size;
-            copySelectedButton.textContent = `Copy selected (${selectedCount})`;
-            copySelectedButton.style.opacity = selectedCount ? "1" : "0.55";
-            copySelectedButton.style.cursor = selectedCount ? "pointer" : "default";
-            countLabel.textContent = `${rows.length ? sortedPairs().length : 0} items · ${selectedCount} selected`;
-            rows.forEach(r => r._refreshSelection?.());
-        }
-
-        copySelectedButton.addEventListener("mouseenter", () => {
-            if (selectedOriginals.size) copySelectedButton.style.background = "#303b3d";
-        });
-        copySelectedButton.addEventListener("mouseleave", () => copySelectedButton.style.background = "#20282a");
-        copySelectedButton.addEventListener("click", async () => {
-            if (!selectedOriginals.size) return;
-            const selected = sortedPairs().filter(pair => selectedOriginals.has(normalize(pair.original || pair.display)));
-            if (!selected.length) return;
-
-            const names = selected.map(pair => normalize(pair.original || pair.display));
-            const ok = copyViaPortalNative(block, names, isRuleBlock(block) ? "EVENTTYPE" : "VALUE-1");
-            if (ok) {
-                copySelectedButton.textContent = `COPY済み (${selected.length})`;
-                setTimeout(() => updateSelectedCount(), 1000);
-            } else {
-                alert(getPortalLanguage() === "ja" ? "本体のコピー処理を呼び出せませんでした。" : "Could not invoke the portal's native copy handler.");
-            }
-        });
-
-        if (jpActive) {
-            displayButton.addEventListener("mouseenter", () => displayButton.style.background = "#303b3d");
-            displayButton.addEventListener("mouseleave", () => displayButton.style.background = "#20282a");
-            displayButton.addEventListener("click", () => {
-                displayMode = displayMode === "jaen" ? "enja" : "jaen";
-                updateDisplay();
-                search.focus();
-            });
-        }
-        search.addEventListener("input", updateDisplay);
-
-        const resizeStrip = document.createElement("div");
-        Object.assign(resizeStrip.style, { position: "absolute", left: "0", right: "0", bottom: "0", height: "24px", zIndex: "5", background: "rgba(35,44,46,.96)", borderTop: "1px solid #394447", boxSizing: "border-box" });
-        const resizeHandle = document.createElement("div");
-        Object.assign(resizeHandle.style, { position: "absolute", right: "2px", bottom: "2px", width: "24px", height: "20px", cursor: "nwse-resize", background: "linear-gradient(135deg, transparent 0 45%, #657477 46% 52%, transparent 53% 62%, #657477 63% 69%, transparent 70%)" });
-        resizeStrip.appendChild(resizeHandle);
-        panel.style.paddingBottom = "24px";
-        panel.appendChild(resizeStrip);
-
-        let dragging = false, dragStartX = 0, dragStartY = 0, panelStartX = 0, panelStartY = 0;
-        const startDrag = event => {
-            if (event.button !== 0 || event.target === closeButton || event.target === displayButton) return;
-            dragging = true;
-            const rect = panel.getBoundingClientRect();
-            dragStartX = event.clientX; dragStartY = event.clientY; panelStartX = rect.left; panelStartY = rect.top;
-            panel.style.position = "fixed"; panel.style.left = `${rect.left}px`; panel.style.top = `${rect.top}px`; panel.style.margin = "0";
-            panel.style.width = `${rect.width}px`; panel.style.height = `${rect.height}px`; panel.style.maxWidth = "none"; panel.style.maxHeight = "none";
-            event.preventDefault();
-        };
-        const moveDrag = event => { if (dragging) { panel.style.left = `${panelStartX + event.clientX - dragStartX}px`; panel.style.top = `${panelStartY + event.clientY - dragStartY}px`; } };
-        const endDrag = () => { if (dragging) saveLayout(); dragging = false; };
-        titleRow.addEventListener("mousedown", startDrag);
-        document.addEventListener("mousemove", moveDrag, true); document.addEventListener("mouseup", endDrag, true);
-
-        let resizing = false, resizeStartX = 0, resizeStartY = 0, resizeStartW = 0, resizeStartH = 0;
-        const startResize = event => {
-            if (event.button !== 0) return;
-            resizing = true; const rect = panel.getBoundingClientRect();
-            resizeStartX = event.clientX; resizeStartY = event.clientY; resizeStartW = rect.width; resizeStartH = rect.height;
-            panel.style.position = "fixed"; panel.style.left = `${rect.left}px`; panel.style.top = `${rect.top}px`; panel.style.margin = "0";
-            panel.style.width = `${rect.width}px`; panel.style.height = `${rect.height}px`; panel.style.maxWidth = "none"; panel.style.maxHeight = "none";
-            event.preventDefault(); event.stopPropagation();
-        };
-        const moveResize = event => { if (resizing) { panel.style.width = `${Math.max(420, resizeStartW + event.clientX - resizeStartX)}px`; panel.style.height = `${Math.max(300, resizeStartH + event.clientY - resizeStartY)}px`; } };
-        const endResize = () => { if (resizing) saveLayout(); resizing = false; };
-        resizeHandle.addEventListener("mousedown", startResize);
-        document.addEventListener("mousemove", moveResize, true); document.addEventListener("mouseup", endResize, true);
-
-        overlay._jlistCleanup = () => {
-            document.removeEventListener("mousemove", moveDrag, true); document.removeEventListener("mouseup", endDrag, true);
-            document.removeEventListener("mousemove", moveResize, true); document.removeEventListener("mouseup", endResize, true);
-        };
-        panel.appendChild(header); panel.appendChild(list); overlay.appendChild(panel); document.body.appendChild(overlay);
-        updateDisplay();
-        search.focus();
+        if (!target) target = sources[0];
+        return selectAndCenter(target);
     }
 
-    function removeJListSelectPanel() {
-        document.querySelectorAll('[data-selection-list-plugin="jlist-overlay"]').forEach(el => {
-            try { el._jlistCleanup?.(); } catch (_) { }
-            el.remove();
-        });
+    function stripRuleNumber(name) {
+        return String(name == null ? "" : name).replace(/^\d{1,3}:?\s*/, "");
     }
 
-    async function openJListSelectFromContext() {
-        const block = getCurrentContextBlock();
-        if (!block) {
-            alert(getPortalLanguage() === "ja" ? "右クリックしたブロックを取得できませんでした。" : "Could not get the context block.");
-            return;
-        }
-        const ruleMode = isRuleBlock(block);
-        const pairs = ruleMode ? extractRuleEventTypePairs(block) : extractSelectionItemPairs(block);
-        if (!pairs.length) {
-            alert(getPortalLanguage() === "ja" ? "対象ブロックの候補を取得できませんでした。" : "No list options could be found on this block.");
-            return;
-        }
-
-        const originals = pairs.map(p => normalize(p.original || p.display)).filter(Boolean);
-
-        if (isJapanesePluginActive()) {
-            const jpPlugin = window.__BF2042Portal_JapanesePlugin;
-            const progressBar = !ruleMode && originals.length > 256 ? createLoadingStatus(originals.length) : null;
-            if (progressBar) updateLoadingStatus(progressBar, 0, originals.length);
-            try {
-                const translated = ruleMode
-                    ? await jpPlugin.translateEventTypeNames(originals, progressBar, updateLoadingStatus)
-                    : await jpPlugin.translateNames(originals, progressBar, updateLoadingStatus);
-                if (progressBar) removeLoadingStatus(progressBar);
-                const translatedMap = new Map();
-                originals.forEach((name, i) => translatedMap.set(normalize(name), translated[i] || name));
-                const translatedPairs = pairs.map(pair => ({
-                    original: normalize(pair.original || pair.display),
-                    display: normalize(pair.display || pair.original),
-                    japanese: translatedMap.get(normalize(pair.original || pair.display)) || normalize(pair.original || pair.display)
-                }));
-                await openJListSelect(block, translatedPairs);
-            } catch (error) {
-                if (progressBar) removeLoadingStatus(progressBar);
-                console.error("Selection_List JlistSelect failed", error);
-                await openJListSelect(block, pairs.map(p => ({ original: normalize(p.original || p.display), display: normalize(p.display || p.original), japanese: "" })));
-            }
-        } else {
-            await openJListSelect(block, pairs.map(p => ({ original: normalize(p.original || p.display), display: normalize(p.display || p.original), japanese: "" })));
-        }
-    }
-
-    async function exportTranslatedTextFile(block, names) {
-        if (!isJapanesePluginActive()) return;
-        const jpPlugin = window.__BF2042Portal_JapanesePlugin;
-        const progressBar = names.length > 256 ? createLoadingStatus(names.length) : null;
-        if (progressBar) updateLoadingStatus(progressBar, 0, names.length);
-        const translated = await jpPlugin.translateNames(names, progressBar, updateLoadingStatus);
-        if (progressBar) removeLoadingStatus(progressBar);
-        const group = getFieldText(block, "VALUE-0") || getBaseVariableName(block);
-        const filename = `${group}_list_EJ.txt`;
-        const text = names.map((name, i) => `${name},${translated[i] || name}`).join("\r\n") + "\r\n";
+    function getRuleBlockName(block) {
         try {
-            const blob = new Blob(["\uFEFF", text], { type: "text/plain;charset=utf-8" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = filename;
-            a.style.display = "none";
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            alert(getPortalLanguage() === "ja"
-                ? `${names.length}個を「英語,日本語」形式で「${filename}」へ出力しました。`
-                : `Exported ${names.length} names as English/Japanese pairs to "${filename}".`);
+            const field = block && typeof block.getField === "function" ? block.getField("NAME") : null;
+            return field && typeof field.getValue === "function" ? String(field.getValue() || "") : "";
         } catch (_) {
-            alert(getPortalLanguage() === "ja" ? "翻訳付きテキストファイルの出力に失敗しました。" : "Failed to export the translated text file.");
+            return "";
         }
     }
 
-    function menuItem(label, onClick, indent = false) {
-        const item = document.createElement("div");
-        item.className = "selection-list-plugin-menu-item";
-        item.setAttribute("data-selection-list-plugin", "item");
-        Object.assign(item.style, {
-            padding: "5px 18px",
-            paddingLeft: indent ? "32px" : "18px",
-            whiteSpace: "nowrap",
-            background: "rgb(22, 29, 30)",
-            color: "#ffffff",
-            cursor: "pointer",
-            fontSize: "15px",
-            lineHeight: "1.3",
-            borderTop: "1px solid #3a4648"
-        });
-        const labelEl = document.createElement("span");
-        labelEl.className = "selection-list-plugin-menu-label";
-        labelEl.textContent = label;
-        item.appendChild(labelEl);
-        item.addEventListener("mouseenter", () => item.style.background = "rgb(48, 60, 62)");
-        item.addEventListener("mouseleave", () => item.style.background = "rgb(22, 29, 30)");
-        item.addEventListener("click", event => {
-            event.preventDefault();
-            event.stopPropagation();
-            event.stopImmediatePropagation?.();
-            try { onClick(); } catch (e) { console.error("Selection_List action failed", e); }
-        }, true);
-        return item;
-    }
-
-    function getCurrentContextBlock() {
-        return lastContextBlock || getBlockFromId(lastContextBlockId);
-    }
-
-    function isRuleBlock(block) {
-        if (!block) return false;
+    function setRuleBlockName(block, name) {
         try {
-            const field = block.getField?.("EVENTTYPE");
-            return !!field;
-        } catch (_) { return false; }
-    }
-
-    function getRuleEventType(block) {
-        return getFieldText(block, "EVENTTYPE");
-    }
-
-    function extractRuleEventTypePairs(block) {
-        if (!block) return [];
-        const field = block.getField?.("EVENTTYPE");
-        if (!field) return [];
-
-        const raw = [];
-        try {
-            if (typeof field.getOptions === "function") {
-                const options = field.getOptions(false);
-                if (Array.isArray(options)) raw.push(...options);
-            }
-        } catch (_) { }
-        for (const key of ["options_", "options", "menuGenerator_", "menuGenerator", "choices", "values"]) {
-            try {
-                const value = field[key];
-                if (Array.isArray(value)) raw.push(...value);
-                else if (typeof value === "function") {
-                    const generated = value.call(field);
-                    if (Array.isArray(generated)) raw.push(...generated);
-                }
-            } catch (_) { }
-        }
-
-        const result = [];
-        const seen = new Set();
-        for (const option of raw) {
-            let display = "";
-            let value = "";
-            if (Array.isArray(option)) {
-                display = normalize(option[0]);
-                value = normalize(option[1]);
-            } else if (option && typeof option === "object") {
-                display = normalize(option.text || option.label || option.displayName || option.name || option.value);
-                value = normalize(option.value || option.name || option.text || option.label || option.displayName);
-            } else {
-                display = normalize(option);
-                value = display;
-            }
-            value = value || display;
-            display = display || value;
-            if (!value || seen.has(value)) continue;
-            seen.add(value);
-            result.push({ original: value, display });
-        }
-
-        if (!result.length) {
-            const eventType = getRuleEventType(block);
-            if (eventType) result.push({ original: eventType, display: eventType });
-        }
-        return result;
-    }
-
-    function getContextListData() {
-        const block = getCurrentContextBlock();
-        if (!block) return null;
-        if (isRuleBlock(block)) {
-            const pairs = extractRuleEventTypePairs(block);
-            if (!pairs.length) return null;
-            return { block, names: pairs.map(p => p.original), pairs, rule: true, eventType: getRuleEventType(block) };
-        }
-        const names = extractSelectionItems(block);
-        if (!names.length) return null;
-        return { block, names, pairs: extractSelectionItemPairs(block), rule: false };
-    }
-
-    function getNamesOrAlert() {
-        const block = getCurrentContextBlock();
-        if (!block) {
-            alert(getPortalLanguage() === "ja" ? "右クリックしたブロックを取得できませんでした。" : "Could not get the context block.");
-            return null;
-        }
-        const names = extractSelectionItems(block);
-        if (!names.length) {
-            alert(getPortalLanguage() === "ja" ? "選択リストの候補を取得できませんでした。" : "No selection-list options could be found on this block.");
-            return null;
-        }
-        return { block, names };
-    }
-
-    let floatingMenuObserver = null;
-    let lastContextMenuX = 0;
-    let lastContextMenuY = 0;
-
-    function isSelectionListBlock(block) {
-        if (!block) return false;
-        if (isRuleBlock(block)) return true;
-        const type = normalize(block.type);
-        if (/Item$/i.test(type)) {
-            const names = extractSelectionItems(block);
-            if (names.length >= 2) return true;
-        }
-        try {
-            const fields = getAllFields(block);
-            for (const field of fields) {
-                const options = getFieldOptions(field);
-                const name = normalize(field?.name).toLowerCase();
-                const ctor = normalize(field?.constructor?.name).toLowerCase();
-                if (options.length >= 2 && (name === "value-1" || ctor.includes("dropdown"))) return true;
+            const field = block && typeof block.getField === "function" ? block.getField("NAME") : null;
+            if (field && typeof field.setValue === "function") {
+                field.setValue(name);
+                return true;
             }
         } catch (_) { }
         return false;
     }
 
-    let floatingMenuCloseTimer = null;
-
-    function scheduleCloseFloatingMenu() {
-        if (floatingMenuCloseTimer) clearTimeout(floatingMenuCloseTimer);
-        floatingMenuCloseTimer = setTimeout(() => {
-            const rootItem = document.querySelector('[data-selection-list-plugin="root"]');
-            const floatingPanel = document.querySelector('[data-selection-list-plugin="floating-root"]');
-            const isHoverRoot = rootItem && rootItem.matches(":hover");
-            const isHoverFloating = floatingPanel && floatingPanel.matches(":hover");
-            if (!isHoverRoot && !isHoverFloating) {
-                removeFloatingMenu();
+    function getRuleBlocksInMod(modBlock) {
+        if (!modBlock) return [];
+        const blocks = [];
+        try {
+            if (typeof modBlock.getDescendants === "function") {
+                for (const block of modBlock.getDescendants(false)) {
+                    if (block && block.type === "ruleBlock") blocks.push(block);
+                }
+            } else if (typeof modBlock.getChildren === "function") {
+                const walk = block => {
+                    if (!block) return;
+                    if (block.type === "ruleBlock") blocks.push(block);
+                    if (typeof block.getChildren === "function") {
+                        for (const child of block.getChildren(false)) walk(child);
+                    }
+                };
+                for (const child of modBlock.getChildren(false)) walk(child);
             }
-        }, 120);
+        } catch (_) { }
+
+        return getBlocksInVisualOrder(blocks);
     }
 
-    function cancelCloseFloatingMenu() {
-        if (floatingMenuCloseTimer) {
-            clearTimeout(floatingMenuCloseTimer);
-            floatingMenuCloseTimer = null;
+    function renumberRulesInMod(modBlock) {
+        const rules = getRuleBlocksInMod(modBlock);
+        rules.forEach((rule, index) => {
+            const baseName = stripRuleNumber(getRuleBlockName(rule));
+            const prefix = String(index + 1).padStart(2, "0");
+            setRuleBlockName(rule, prefix + ":" + baseName);
+        });
+        return rules.length;
+    }
+
+    function subroutineText(direction) {
+        const ja = getPortalLanguage() === "ja";
+        return direction === "source"
+            ? (ja ? "呼び出し元へ移動" : "Go to the caller")
+            : (ja ? "サブルーチンへ移動" : "Go to Subroutine");
+    }
+
+    function ruleNumberText() {
+        return getPortalLanguage() === "ja" ? "ルール番号付加" : "Add Rule Numbers";
+    }
+
+    // ===== ブロック検索パネル =====
+    let blockSearchPanel = null;
+    let blockSearchInput = null;
+    let blockSearchResult = null;
+    let blockSearchMatches = [];
+    let blockSearchIndex = 0;
+    let blockSearchHighlight = null;
+    let blockSearchHighlightStyles = [];
+    let blockSearchDragState = null;
+
+    function searchTextForBlock(block) {
+        if (!block) return "";
+        const parts = [];
+        try {
+            if (block.type) parts.push(String(block.type));
+            if (typeof block.toString === "function") parts.push(String(block.toString()));
+        } catch (_) { }
+        try {
+            if (Array.isArray(block.inputList)) {
+                for (const input of block.inputList) {
+                    if (!input || !Array.isArray(input.fieldRow)) continue;
+                    for (const field of input.fieldRow) {
+                        if (!field) continue;
+                        try {
+                            if (typeof field.getText === "function") parts.push(String(field.getText() || ""));
+                            else if (typeof field.getValue === "function") parts.push(String(field.getValue() || ""));
+                        } catch (_) { }
+                    }
+                }
+            }
+        } catch (_) { }
+        return parts.join(" ").toLowerCase();
+    }
+
+    function removeBlockSearchHighlight() {
+        for (const item of blockSearchHighlightStyles) {
+            try {
+                if (item.node && item.node.style) {
+                    item.node.style.stroke = item.stroke;
+                    item.node.style.strokeWidth = item.strokeWidth;
+                    item.node.style.strokeOpacity = item.strokeOpacity;
+                    item.node.style.vectorEffect = item.vectorEffect;
+                    item.node.style.filter = item.filter;
+                }
+            } catch (_) { }
+        }
+        blockSearchHighlightStyles = [];
+        blockSearchHighlight = null;
+    }
+
+    function updateBlockSearchHighlight(block) {
+        removeBlockSearchHighlight();
+        if (!block || typeof block.getSvgRoot !== "function") return;
+        const root = block.getSvgRoot();
+        if (!root) return;
+
+        const nodes = root.querySelectorAll
+            ? root.querySelectorAll("path, rect, polygon, polyline, line")
+            : [];
+        for (const node of nodes) {
+            if (!node || !node.style) continue;
+            blockSearchHighlightStyles.push({
+                node,
+                stroke: node.style.stroke,
+                strokeWidth: node.style.strokeWidth,
+                strokeOpacity: node.style.strokeOpacity,
+                vectorEffect: node.style.vectorEffect,
+                filter: node.style.filter
+            });
+            node.style.stroke = "#55dfff";
+            node.style.strokeWidth = "3px";
+            node.style.strokeOpacity = "1";
+            node.style.vectorEffect = "non-scaling-stroke";
+            node.style.filter = "drop-shadow(0 0 3px rgba(85,223,255,.9))";
+        }
+        blockSearchHighlight = root;
+    }
+
+    function getBlockSearchSeed(block) {
+        if (!block) return "";
+
+        const fields = [];
+        try {
+            if (Array.isArray(block.inputList)) {
+                for (const input of block.inputList) {
+                    if (!input || !Array.isArray(input.fieldRow)) continue;
+                    for (const field of input.fieldRow) {
+                        if (!field) continue;
+                        let text = "";
+                        try {
+                            if (typeof field.getText === "function") text = String(field.getText() || "").trim();
+                            if (!text && typeof field.getValue === "function") text = String(field.getValue() || "").trim();
+                        } catch (_) { }
+                        if (!text) continue;
+                        const name = String(field.name || "").toUpperCase();
+                        fields.push({ field, name, text });
+                    }
+                }
+            }
+        } catch (_) { }
+
+        const preferred = fields.find(item =>
+            /SUBROUTINE|VARIABLE|VAR|TEXT|STRING|NAME/.test(item.name)
+        );
+        if (preferred) return preferred.text;
+
+        const editable = fields.find(item => {
+            try {
+                return item.field.EDITABLE === true ||
+                    typeof item.field.showEditor_ === "function";
+            } catch (_) {
+                return false;
+            }
+        });
+        if (editable) return editable.text;
+
+        return fields.length ? fields[0].text : "";
+    }
+
+    function prepareSearchTarget(block) {
+        if (!block) return false;
+
+        try {
+            const ws = block.workspace || (_Blockly.getMainWorkspace && _Blockly.getMainWorkspace());
+            for (const candidate of ws?.getAllBlocks?.(false) || []) {
+                try {
+                    if (typeof candidate.unselect === "function") candidate.unselect();
+                } catch (_) { }
+            }
+        } catch (_) { }
+
+        removeBlockSearchHighlight();
+        centerOnBlock(block);
+        updateBlockSearchHighlight(block);
+        return true;
+    }
+
+    function getSearchDescendants(block) {
+        const descendants = [];
+        if (!block) return descendants;
+        try {
+            if (typeof block.getDescendants === "function") {
+                for (const child of block.getDescendants(false) || []) {
+                    if (child && child !== block) descendants.push(child);
+                }
+                return descendants;
+            }
+        } catch (_) { }
+        try {
+            const walk = current => {
+                if (!current || typeof current.getChildren !== "function") return;
+                for (const child of current.getChildren(false) || []) {
+                    if (!child) continue;
+                    descendants.push(child);
+                    walk(block);
+                }
+            };
+            walk(block);
+        } catch (_) { }
+        return descendants;
+    }
+
+    function isOuterSearchMatch(block, query) {
+        if (!block || !query) return false;
+        for (const child of getSearchDescendants(block)) {
+            if (searchTextForBlock(child).includes(query)) return true;
+        }
+        return false;
+    }
+
+    function searchBlocks(seedText) {
+        const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+        if (typeof seedText === "string" && blockSearchInput) {
+            blockSearchInput.value = seedText;
+        }
+        const query = blockSearchInput ? String(blockSearchInput.value || "").trim().toLowerCase() : "";
+        if (query && query === String(blockSearchInput && blockSearchInput.dataset.lastQuery || "") && blockSearchMatches.length) {
+            searchNextBlock();
+            return;
+        }
+        if (!ws || typeof ws.getAllBlocks !== "function" || !query) {
+            blockSearchMatches = [];
+            blockSearchIndex = 0;
+            removeBlockSearchHighlight();
+            if (blockSearchResult) blockSearchResult.textContent = "";
+            return;
+        }
+
+        blockSearchMatches = ws.getAllBlocks(false).filter(block =>
+            searchTextForBlock(block).includes(query) && !isOuterSearchMatch(block, query)
+        );
+        blockSearchIndex = 0;
+        if (blockSearchInput) blockSearchInput.dataset.lastQuery = query;
+
+        if (!blockSearchMatches.length) {
+            removeBlockSearchHighlight();
+            if (blockSearchResult) blockSearchResult.textContent =
+                getPortalLanguage() === "ja" ? "見つかりません" : "Not found";
+            return;
+        }
+
+        const target = blockSearchMatches[0];
+        prepareSearchTarget(target);
+        if (blockSearchResult) blockSearchResult.textContent =
+            String(blockSearchIndex + 1) + " / " + String(blockSearchMatches.length);
+    }
+
+    function searchNextBlock() {
+        if (!blockSearchMatches.length) {
+            searchBlocks();
+            return;
+        }
+        blockSearchIndex = (blockSearchIndex + 1) % blockSearchMatches.length;
+        const target = blockSearchMatches[blockSearchIndex];
+        prepareSearchTarget(target);
+        if (blockSearchResult) blockSearchResult.textContent =
+            String(blockSearchIndex + 1) + " / " + String(blockSearchMatches.length);
+    }
+
+    function makeBlockSearchPanelDraggable(panel, handle) {
+        handle.addEventListener("pointerdown", event => {
+            if (event.button !== 0) return;
+            const rect = panel.getBoundingClientRect();
+            blockSearchDragState = {
+                pointerId: event.pointerId,
+                offsetX: event.clientX - rect.left,
+                offsetY: event.clientY - rect.top
+            };
+            handle.setPointerCapture(event.pointerId);
+            event.preventDefault();
+        });
+        handle.addEventListener("pointermove", event => {
+            if (!blockSearchDragState || blockSearchDragState.pointerId !== event.pointerId) return;
+            const left = Math.max(0, Math.min(window.innerWidth - panel.offsetWidth,
+                event.clientX - blockSearchDragState.offsetX));
+            const top = Math.max(0, Math.min(window.innerHeight - panel.offsetHeight,
+                event.clientY - blockSearchDragState.offsetY));
+            panel.style.left = left + "px";
+            panel.style.top = top + "px";
+            panel.style.transform = "none";
+        });
+        const endDrag = event => {
+            if (!blockSearchDragState || blockSearchDragState.pointerId !== event.pointerId) return;
+            blockSearchDragState = null;
+            try { handle.releasePointerCapture(event.pointerId); } catch (_) { }
+        };
+        handle.addEventListener("pointerup", endDrag);
+        handle.addEventListener("pointercancel", endDrag);
+    }
+
+    function openBlockSearch(block) {
+        createBlockSearchPanel();
+        const seed = getBlockSearchSeed(block);
+        if (blockSearchInput && seed) {
+            blockSearchInput.value = seed;
+            blockSearchInput.dataset.lastQuery = "";
+            searchBlocks(seed);
+        } else if (blockSearchInput) {
+            blockSearchInput.focus();
+            blockSearchInput.select();
         }
     }
 
-    function removeFloatingMenu() {
-        document.querySelectorAll('[data-selection-list-plugin="floating-root"]').forEach(el => el.remove());
-        if (floatingMenuObserver) {
-            try { floatingMenuObserver.disconnect(); } catch (_) { }
-            floatingMenuObserver = null;
+    function createBlockSearchPanel() {
+        if (blockSearchPanel) {
+            blockSearchPanel.style.display = "flex";
+            return;
         }
-    }
-
-    function createFloatingMenu(anchor) {
-        removeFloatingMenu();
-
+        const ja = getPortalLanguage() === "ja";
         const panel = document.createElement("div");
-        panel.setAttribute("data-selection-list-plugin", "floating-root");
-        const rect = anchor.getBoundingClientRect();
+        panel.id = "bf6-block-search-panel";
+        panel.style.cssText = [
+            "position:fixed", "z-index:2147483645", "top:18px", "left:50%",
+            "transform:translateX(-50%)", "display:flex", "flex-direction:column",
+            "width:360px", "padding:0", "background:rgba(24,30,38,.97)",
+            "border:1px solid #667381", "border-radius:7px",
+            "box-shadow:0 5px 20px rgba(0,0,0,.45)", "color:#fff",
+            "font-family:Arial,sans-serif", "user-select:none"
+        ].join(";");
 
-        Object.assign(panel.style, {
-            position: "fixed",
-            left: `${rect.left + rect.width / 2}px`,
-            top: `${rect.bottom}px`,
-            transform: "translateX(0)",
-            width: "190px",
-            minWidth: "190px",
-            boxSizing: "border-box"
+        const title = document.createElement("div");
+        title.style.cssText = [
+            "height:28px", "display:flex", "align-items:center", "padding:0 6px 0 10px",
+            "background:#313b47", "border-radius:6px 6px 0 0", "font-size:13px",
+            "font-weight:bold", "cursor:move"
+        ].join(";");
+
+        const titleText = document.createElement("span");
+        titleText.textContent = ja ? "ブロック検索" : "Block Search";
+        titleText.style.cssText = "flex:1;pointer-events:none;";
+
+        const closeButton = document.createElement("button");
+        closeButton.type = "button";
+        closeButton.textContent = "✕";
+        closeButton.title = ja ? "閉じる" : "Close";
+        closeButton.style.cssText = [
+            "width:24px", "height:24px", "padding:0", "border:0", "border-radius:4px",
+            "background:transparent", "color:#d7dee5", "font-size:16px", "line-height:24px",
+            "cursor:pointer", "user-select:none"
+        ].join(";");
+        closeButton.addEventListener("pointerdown", event => event.stopPropagation());
+        closeButton.addEventListener("click", event => {
+            event.stopPropagation();
+            panel.style.display = "none";
+            removeBlockSearchHighlight();
+        });
+        title.appendChild(titleText);
+        title.appendChild(closeButton);
+
+        const body = document.createElement("div");
+        body.style.cssText = "display:flex;align-items:center;gap:6px;padding:9px;";
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.placeholder = ja ? "検索項目を入力" : "Search blocks";
+        input.autocomplete = "off";
+        input.style.cssText = [
+            "flex:1", "min-width:0", "height:30px", "box-sizing:border-box",
+            "padding:4px 8px", "border:1px solid #687785", "border-radius:4px",
+            "background:#20262d", "color:#f2f5f7", "caret-color:#55dfff", "font-size:13px", "user-select:text", "outline:none"
+        ].join(";");
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = ja ? "検索" : "Search";
+        button.style.cssText = [
+            "height:30px", "padding:0 12px", "border:1px solid #55dfff",
+            "border-radius:4px", "background:#1c6475", "color:#fff",
+            "font-size:13px", "cursor:pointer"
+        ].join(";");
+
+        const stopButton = document.createElement("button");
+        stopButton.type = "button";
+        stopButton.textContent = ja ? "中止" : "Stop";
+        stopButton.title = ja ? "検索を中止" : "Stop search";
+        stopButton.style.cssText = [
+            "height:30px", "padding:0 10px", "border:1px solid #687785",
+            "border-radius:4px", "background:#343b43", "color:#f2f5f7",
+            "font-size:13px", "cursor:pointer"
+        ].join(";");
+
+        const result = document.createElement("span");
+        result.style.cssText = "min-width:48px;text-align:right;font-size:11px;color:#9edfed;";
+
+        button.addEventListener("click", searchBlocks);
+        stopButton.addEventListener("click", event => {
+            event.stopPropagation();
+            removeBlockSearchHighlight();
+            blockSearchMatches = [];
+            blockSearchIndex = 0;
+            if (blockSearchInput) blockSearchInput.dataset.lastQuery = "";
+            if (blockSearchResult) blockSearchResult.textContent = "";
+        });
+        input.addEventListener("keydown", event => {
+            if (event.key !== "Enter") return;
+            const query = String(input.value || "").trim().toLowerCase();
+            if (blockSearchMatches.length && query === String(input.dataset.lastQuery || "")) {
+                searchNextBlock();
+            } else {
+                searchBlocks();
+            }
         });
 
-        const ruleMode = isRuleBlock(getCurrentContextBlock());
-        const jpActive = isJapanesePluginActive();
-        const entries = [];
+        body.appendChild(input);
+        body.appendChild(button);
+        body.appendChild(stopButton);
+        body.appendChild(result);
+        panel.appendChild(title);
+        panel.appendChild(body);
+        document.body.appendChild(panel);
+        makeBlockSearchPanelDraggable(panel, title);
 
-        entries.push(menuItem("List → ListSelect", async (event) => {
+        blockSearchPanel = panel;
+        blockSearchInput = input;
+        blockSearchResult = result;
+    }
+
+    function blockSearchText() {
+        return getPortalLanguage() === "ja" ? "ブロック検索" : "Block Search";
+    }
+
+    function blockSearchText() {
+        return getPortalLanguage() === "ja" ? "ブロック検索" : "Block Search";
+    }
+
+    // ★ここから追加（2）★
+    function getBlockUtilityHost() {
+        const ws = _Blockly && _Blockly.getMainWorkspace ? _Blockly.getMainWorkspace() : null;
+        return (ws && typeof ws.getInjectionDiv === "function" ? ws.getInjectionDiv() : null)
+            || document.querySelector(".blocklyInjectionDiv")
+            || null;
+    }
+
+    function getJapaneseToggleButton(host) {
+        if (!host) return null;
+        const btn = host.querySelector('[data-japanese-plugin="top-right-toggle"]');
+        if (!btn) return null;
+        const style = getComputedStyle(btn);
+        const rect = btn.getBoundingClientRect();
+        if (style.display === "none" || style.visibility === "hidden" || rect.width <= 0 || rect.height <= 0) {
+            return null;
+        }
+        return btn;
+    }
+
+    function isElementActuallyVisibleForSearch(el, hostRect) {
+        if (!el || !el.isConnected) return false;
+        const style = getComputedStyle(el);
+        if (
+            style.display === "none" ||
+            style.visibility === "hidden" ||
+            parseFloat(style.opacity) === 0
+        ) {
+            return false;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 20 || rect.height < 40) return false;
+        if (rect.right <= hostRect.left || rect.left >= hostRect.right) return false;
+        return true;
+    }
+
+    function getBlockListRightEdgeForSearch(host) {
+        const hostRect = host.getBoundingClientRect();
+        const selectors = [
+            ".blocklyToolboxDiv",
+            ".blocklyFlyout",
+            '[class*="toolbox" i]',
+            '[class*="flyout" i]'
+        ];
+        let maxRight = 0;
+
+        for (const sel of selectors) {
+            for (const el of host.querySelectorAll(sel)) {
+                if (
+                    el === searchButton || el.contains(searchButton) ||
+                    el === minimapButton || (minimapButton && el.contains(minimapButton))
+                ) continue;
+                if (!isElementActuallyVisibleForSearch(el, hostRect)) continue;
+
+                const rect = el.getBoundingClientRect();
+                if (rect.left < hostRect.left + hostRect.width * 0.6) {
+                    maxRight = Math.max(maxRight, rect.right);
+                }
+            }
+        }
+
+        return maxRight > 0 ? maxRight : hostRect.left;
+    }
+
+    let searchButtonRafId = null;
+    let jaButtonStyleObserver = null;
+
+    function scheduleSearchButtonPositionUpdate() {
+        if (searchButtonRafId) return;
+        searchButtonRafId = requestAnimationFrame(() => {
+            searchButtonRafId = null;
+            updateSearchButtonPosition();
+        });
+    }
+
+    function bindJaButtonStyleObserver(jaBtn) {
+        if (!jaBtn || typeof MutationObserver === "undefined") return;
+        if (jaButtonStyleObserver && jaButtonStyleObserver._target === jaBtn) return;
+        if (jaButtonStyleObserver) {
+            jaButtonStyleObserver.disconnect();
+        }
+        jaButtonStyleObserver = new MutationObserver(() => {
+            scheduleSearchButtonPositionUpdate();
+        });
+        jaButtonStyleObserver.observe(jaBtn, {
+            attributes: true,
+            attributeFilter: ["style", "class"]
+        });
+        jaButtonStyleObserver._target = jaBtn;
+    }
+
+    function updateSearchButtonPosition() {
+        if (!searchButton && !minimapButton) return;
+        const host = getBlockUtilityHost();
+        if (!host) {
+            if (searchButton) searchButton.style.display = "none";
+            if (minimapButton) minimapButton.style.display = "none";
+            return;
+        }
+        if (searchButton && searchButton.parentElement !== host) {
+            host.appendChild(searchButton);
+        }
+        if (minimapButton && minimapButton.parentElement !== host) {
+            host.appendChild(minimapButton);
+        }
+
+        const hostRect = host.getBoundingClientRect();
+        if (hostRect.width <= 0 || hostRect.height <= 0) {
+            if (searchButton) searchButton.style.display = "none";
+            if (minimapButton) minimapButton.style.display = "none";
+            return;
+        }
+
+        const jaBtn = getJapaneseToggleButton(host);
+        let anchorRight;
+        let anchorTop = 10;
+
+        if (jaBtn) {
+            bindJaButtonStyleObserver(jaBtn);
+            const jaRect = jaBtn.getBoundingClientRect();
+            anchorRight = jaRect.right;
+            anchorTop = Math.round(jaRect.top - hostRect.top);
+        } else {
+            anchorRight = getBlockListRightEdgeForSearch(host);
+        }
+
+        const topPx = Math.max(6, anchorTop);
+        const searchWidth = searchButton ? (searchButton.offsetWidth || 34) : 0;
+        const minimapWidth = minimapButton ? (minimapButton.offsetWidth || 34) : 0;
+        const gap = 8;
+        const totalWidth = searchWidth + (searchButton && minimapButton ? gap : 0) + minimapWidth;
+
+        let desiredLeft = Math.round(anchorRight - hostRect.left + gap);
+        const maxLeft = Math.max(10, Math.round(hostRect.width - totalWidth - 10));
+        desiredLeft = Math.max(10, Math.min(maxLeft, desiredLeft));
+
+        if (searchButton) {
+            searchButton.style.display = "flex";
+            searchButton.style.top = `${topPx}px`;
+            searchButton.style.left = `${desiredLeft}px`;
+            searchButton.style.right = "auto";
+        }
+
+        if (minimapButton) {
+            const mapLeft = searchButton ? (desiredLeft + searchWidth + gap) : desiredLeft;
+            minimapButton.style.display = "flex";
+            minimapButton.style.top = `${topPx}px`;
+            minimapButton.style.left = `${mapLeft}px`;
+            minimapButton.style.right = "auto";
+        }
+    }
+
+    function bindSearchButtonResizeObserver() {
+        const host = getBlockUtilityHost();
+        if (!host) return;
+
+        if (typeof ResizeObserver !== "undefined") {
+            if (searchButtonResizeObserver) {
+                searchButtonResizeObserver.disconnect();
+            }
+            searchButtonResizeObserver = new ResizeObserver(() => {
+                scheduleSearchButtonPositionUpdate();
+            });
+            searchButtonResizeObserver.observe(host);
+            host.querySelectorAll(".blocklyToolboxDiv, .blocklyFlyout").forEach(el => {
+                searchButtonResizeObserver.observe(el);
+            });
+        }
+
+        if (searchButtonMutationObserver) {
+            searchButtonMutationObserver.disconnect();
+        }
+        searchButtonMutationObserver = new MutationObserver(() => {
+            scheduleSearchButtonPositionUpdate();
+        });
+        searchButtonMutationObserver.observe(host, {
+            attributes: true,
+            attributeFilter: ["style", "class"],
+            childList: true,
+            subtree: true
+        });
+
+        const jaBtn = getJapaneseToggleButton(host);
+        if (jaBtn) bindJaButtonStyleObserver(jaBtn);
+    }
+
+    function ensureSearchButton() {
+        const host = getBlockUtilityHost();
+        if (!host) return;
+
+        if (!searchButton) {
+            const ja = getPortalLanguage() === "ja";
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.id = "bf6-block-search-toggle-btn";
+            btn.title = ja ? "ブロック検索を開く" : "Open Block Search";
+            // 虫眼鏡アイコン
+            btn.innerHTML = `
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="2.1"/>
+                    <path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                </svg>
+            `;
+            btn.style.cssText = [
+                "position:absolute",
+                "top:10px",
+                "left:10px",
+                "z-index:95",
+                "width:34px",
+                "height:34px",
+                "padding:0",
+                "border-radius:6px",
+                "border:1.5px solid #55dfff",
+                "background:rgba(20,34,42,0.92)",
+                "color:#55dfff",
+                "display:flex",
+                "align-items:center",
+                "justify-content:center",
+                "cursor:pointer",
+                "box-shadow:0 2px 8px rgba(0,0,0,0.45)",
+                "transition:background 0.15s ease,color 0.15s ease"
+            ].join(";");
+
+            btn.addEventListener("mouseenter", () => {
+                btn.style.background = "rgba(28,100,117,0.95)";
+                btn.style.color = "#ffffff";
+            });
+            btn.addEventListener("mouseleave", () => {
+                btn.style.background = "rgba(20,34,42,0.92)";
+                btn.style.color = "#55dfff";
+            });
+            btn.addEventListener("click", event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (blockSearchPanel && blockSearchPanel.style.display !== "none") {
+                    blockSearchPanel.style.display = "none";
+                    removeBlockSearchHighlight();
+                } else {
+                    const ws = _Blockly && _Blockly.getMainWorkspace ? _Blockly.getMainWorkspace() : null;
+                    const selected = ws && typeof ws.getSelected === "function" ? ws.getSelected() : null;
+                    openBlockSearch(selected || null);
+                }
+            }, true);
+
+            searchButton = btn;
+        }
+
+        if (searchButton.parentElement !== host) {
+            host.appendChild(searchButton);
+        }
+        bindSearchButtonResizeObserver();
+        updateSearchButtonPosition();
+    }
+
+    function updateMinimapButtonUI() {
+        if (!minimapButton) return;
+        const ja = getPortalLanguage() === "ja";
+        minimapButton.title = minimapIsOpen
+            ? (ja ? "全体マップを閉じる" : "Close Minimap")
+            : (ja ? "全体マップを開く" : "Open Minimap");
+        minimapButton.style.borderColor = minimapIsOpen ? "#ff85c8" : "#55dfff";
+        minimapButton.style.color = minimapIsOpen ? "#ff85c8" : "#55dfff";
+        minimapButton.style.background = minimapIsOpen
+            ? "rgba(56,24,42,0.94)"
+            : "rgba(20,34,42,0.92)";
+    }
+
+    function ensureMinimapButton() {
+        const host = getBlockUtilityHost();
+        if (!host) return;
+
+        if (!minimapButton) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.id = "bf6-minimap-toggle-btn";
+            // 折りたたみマップ風のSVGアイコン
+            btn.innerHTML = `
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M3 6.5L9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20V6.5z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+                    <path d="M9 4v13.5M15 6.5V20" stroke="currentColor" stroke-width="1.7"/>
+                </svg>
+            `;
+            btn.style.cssText = [
+                "position:absolute",
+                "top:10px",
+                "left:10px",
+                "z-index:95",
+                "width:34px",
+                "height:34px",
+                "padding:0",
+                "border-radius:6px",
+                "border:1.5px solid #55dfff",
+                "background:rgba(20,34,42,0.92)",
+                "color:#55dfff",
+                "display:flex",
+                "align-items:center",
+                "justify-content:center",
+                "cursor:pointer",
+                "box-shadow:0 2px 8px rgba(0,0,0,0.45)",
+                "transition:background 0.15s ease,color 0.15s ease,border-color 0.15s ease"
+            ].join(";");
+
+            btn.addEventListener("mouseenter", () => {
+                btn.style.background = minimapIsOpen ? "rgba(84,32,62,0.96)" : "rgba(28,100,117,0.95)";
+                btn.style.color = "#ffffff";
+            });
+            btn.addEventListener("mouseleave", () => {
+                updateMinimapButtonUI();
+            });
+            btn.addEventListener("click", event => {
+                event.preventDefault();
+                event.stopPropagation();
+                toggleMinimap();
+            }, true);
+
+            minimapButton = btn;
+            updateMinimapButtonUI();
+        }
+
+        if (minimapButton.parentElement !== host) {
+            host.appendChild(minimapButton);
+        }
+        updateSearchButtonPosition();
+    }
+
+    // ★ここまで追加（2）★
+    // ===== マウスホイール操作のON/OFF設定 =====
+    const WHEEL_SCROLL_STORAGE_KEY = "bf6-workspace-wheel-scroll-enabled";
+
+    function isWorkspaceWheelScrollEnabled() {
+        try {
+            const value = localStorage.getItem(WHEEL_SCROLL_STORAGE_KEY);
+            return value === null ? true : value === "true";
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function setWorkspaceWheelScrollEnabled(enabled) {
+        try {
+            localStorage.setItem(WHEEL_SCROLL_STORAGE_KEY, enabled ? "true" : "false");
+        } catch (_) { }
+    }
+
+    function wheelScrollMenuText() {
+        const ja = getPortalLanguage() === "ja";
+        const state = isWorkspaceWheelScrollEnabled();
+        return ja
+            ? `マウスホイール特殊スクロール: ${state ? "ON" : "OFF"}`
+            : `Modifier Wheel Scrolling: ${state ? "ON" : "OFF"}`;
+    }
+
+    function toggleWorkspaceWheelScroll() {
+        setWorkspaceWheelScrollEnabled(!isWorkspaceWheelScrollEnabled());
+    }
+
+    // ===== マウスホイールによるスクロール処理 =====
+    function handleWorkspaceWheel(event) {
+        const isShift = event.shiftKey;
+        const isCtrl = event.ctrlKey || event.metaKey;
+
+        if (!isWorkspaceWheelScrollEnabled()) return;
+        if (!isShift && !isCtrl) return;
+
+        if (event.target && typeof event.target.closest === "function") {
+            if (event.target.closest("#bf6-block-search-panel") || event.target.closest("input, textarea, select")) {
+                return;
+            }
+        }
+
+        const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+        if (!ws) return;
+
+        const injectionDiv = typeof ws.getInjectionDiv === "function" ? ws.getInjectionDiv() : null;
+        if (injectionDiv && !injectionDiv.contains(event.target)) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        let delta = event.deltaY;
+        if (event.deltaMode === 1) delta *= 33;
+        else if (event.deltaMode === 2) delta *= 100;
+
+        let deltaX = 0;
+        let deltaY = 0;
+
+        if (isShift) {
+            const dx = event.deltaX !== 0 ? event.deltaX : delta;
+            deltaX = -dx;
+        } else if (isCtrl) {
+            deltaY = -delta;
+        }
+
+        const newX = (ws.scrollX || 0) + deltaX;
+        const newY = (ws.scrollY || 0) + deltaY;
+
+        if (typeof ws.scroll === "function") {
             try {
-                event?.preventDefault?.();
-                event?.stopPropagation?.();
-                event?.stopImmediatePropagation?.();
+                ws.scroll(newX, newY);
+                return;
             } catch (_) { }
-            setTimeout(() => {
-                openJListSelectFromContext().catch(error => console.error("Selection_List JlistSelect failed", error));
-            }, 0);
-        }));
+        }
 
-        if (!ruleMode) {
-            entries.push(menuItem("List → array", async () => {
-                const data = getNamesOrAlert();
-                if (!data) return;
-                await createParallel(data.block, data.names);
-                removeFloatingMenu();
-            }));
+        if (typeof ws.translate === "function") {
+            ws.scrollX = newX;
+            ws.scrollY = newY;
+            ws.translate(newX, newY);
+        }
 
-            entries.push(menuItem("ListName → array", async () => {
-                const data = getNamesOrAlert();
-                if (!data) return;
-                await createTextArray(data.block, data.names);
-                removeFloatingMenu();
-            }));
+        try {
+            if (ws.scrollbar) {
+                if (typeof ws.scrollbar.set === "function") {
+                    ws.scrollbar.set(newX, newY);
+                } else if (typeof ws.scrollbar.resize === "function") {
+                    ws.scrollbar.resize();
+                }
+            }
+        } catch (_) { }
+    }
 
-            // Japanese プラグイン有効時のみ表示
-            if (jpActive) {
-                entries.push(menuItem("ListName → array (J)", async () => {
-                    const data = getNamesOrAlert();
-                    if (!data) return;
-                    await createJapaneseArray(data.block, data.names);
-                    removeFloatingMenu();
-                }));
+    // ===== 全体縮小ミニマップ =====
+    let minimapPanel = null;
+    let minimapCanvas = null;
+    let minimapInfoBar = null;
+    let minimapIsOpen = false;
+    let minimapIsCollapsed = false;
+    let minimapAnimId = null;
+    let minimapDragState = null;
+    let minimapZoom = 1;
+    let minimapFocusAnchor = null;
+    let minimapAutoScrollId = null;
+    let minimapEdgeDir = { x: 0, y: 0 };
+
+    function getRuleChildWidths(block) {
+        const widths = [];
+        if (!block) return widths;
+
+        const addBlockWidth = (child) => {
+            if (!child || child === block) return;
+            let w = 0;
+            try {
+                const root = typeof child.getSvgRoot === "function" ? child.getSvgRoot() : null;
+                const pathEl = root && root.querySelector ? root.querySelector(":scope > path.blocklyPath") : null;
+                if (pathEl && typeof pathEl.getBBox === "function") {
+                    const bbox = pathEl.getBBox();
+                    if (bbox && Number.isFinite(bbox.width) && bbox.width > 0) {
+                        w = bbox.width;
+                    }
+                }
+            } catch (_) { }
+
+            if (!w && typeof child.getHeightWidth === "function") {
+                try {
+                    const hw = child.getHeightWidth();
+                    if (hw && Number.isFinite(hw.width) && hw.width > 0) {
+                        w = hw.width;
+                    }
+                } catch (_) { }
             }
 
-            entries.push(menuItem("ListName → File", () => {
-                const data = getNamesOrAlert();
-                if (!data) return;
-                exportTextFile(data.block, data.names);
-                removeFloatingMenu();
-            }));
+            if (w > 0) widths.push(w);
+        };
 
-            // Japanese プラグイン有効時のみ表示
-            if (jpActive) {
-                entries.push(menuItem("ListName → File (E,J)", async () => {
-                    const data = getNamesOrAlert();
-                    if (!data) return;
-                    await exportTranslatedTextFile(data.block, data.names);
-                    removeFloatingMenu();
-                }));
+        try {
+            if (typeof block.getDescendants === "function") {
+                for (const desc of block.getDescendants(false) || []) {
+                    addBlockWidth(desc);
+                }
+                return widths;
+            }
+        } catch (_) { }
+
+        const walk = (current) => {
+            if (!current || typeof current.getChildren !== "function") return;
+            for (const child of current.getChildren(false) || []) {
+                if (!child) continue;
+                addBlockWidth(child);
+                walk(child);
+            }
+        };
+        walk(block);
+        return widths;
+    }
+
+    function getRuleIndividualWidth(block, fallbackWidth) {
+        const childWidths = getRuleChildWidths(block);
+        let baseWidth;
+
+        if (childWidths.length > 0) {
+            const sum = childWidths.reduce((acc, w) => acc + w, 0);
+            baseWidth = sum / childWidths.length;
+        } else {
+            baseWidth = fallbackWidth > 0 ? fallbackWidth : 120;
+        }
+
+        const singleWidth = Math.max(80, Math.min(1200, Math.round(baseWidth)));
+        return (singleWidth * singleWidth) / 100;
+    }
+
+    function getRuleMapBounds(block) {
+        const xy = block && typeof block.getRelativeToSurfaceXY === "function"
+            ? block.getRelativeToSurfaceXY()
+            : { x: 0, y: 0 };
+
+        let width = 80;
+        let height = 40;
+
+        try {
+            const root = block && typeof block.getSvgRoot === "function" ? block.getSvgRoot() : null;
+            const pathEl = root && root.querySelector ? root.querySelector(":scope > path.blocklyPath") : null;
+            if (pathEl && typeof pathEl.getBBox === "function") {
+                const bbox = pathEl.getBBox();
+                if (bbox && bbox.width > 0) width = bbox.width;
+                if (bbox && bbox.height > 0) height = bbox.height;
+            }
+        } catch (_) { }
+
+        if (width === 80 && block && typeof block.getHeightWidth === "function") {
+            try {
+                const hw = block.getHeightWidth();
+                if (hw && hw.width > 0) width = hw.width;
+                if (hw && hw.height > 0) height = hw.height;
+            } catch (_) { }
+        }
+
+        return {
+            x: Number(xy.x) || 0,
+            y: Number(xy.y) || 0,
+            width: getRuleIndividualWidth(block, width),
+            height
+        };
+    }
+
+    function getWorkspaceBounds(ws) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        const blocks = ws.getTopBlocks ? ws.getTopBlocks(false) : [];
+        if (!blocks.length) {
+            return { minX: 0, minY: 0, maxX: 1000, maxY: 1000, width: 1000, height: 1000 };
+        }
+        for (const block of blocks) {
+            const xy = block.getRelativeToSurfaceXY ? block.getRelativeToSurfaceXY() : { x: 0, y: 0 };
+            const hw = block.getHeightWidth ? block.getHeightWidth() : { width: 100, height: 50 };
+            minX = Math.min(minX, xy.x);
+            minY = Math.min(minY, xy.y);
+            maxX = Math.max(maxX, xy.x + hw.width);
+            maxY = Math.max(maxY, xy.y + hw.height);
+        }
+        return {
+            minX, minY, maxX, maxY,
+            width: Math.max(100, maxX - minX),
+            height: Math.max(100, maxY - minY)
+        };
+    }
+
+    function stopMinimapEdgeAutoScroll() {
+        if (minimapAutoScrollId) {
+            cancelAnimationFrame(minimapAutoScrollId);
+            minimapAutoScrollId = null;
+        }
+        minimapEdgeDir.x = 0;
+        minimapEdgeDir.y = 0;
+    }
+
+    function updateMinimapEdgeAutoScroll(mx, my) {
+        if (!minimapCanvas) return;
+
+        const edgeZone = 32;
+        const cw = minimapCanvas.width;
+        const ch = minimapCanvas.height;
+
+        let dx = 0;
+        let dy = 0;
+        if (mx >= 0 && mx < edgeZone) {
+            const ratio = (edgeZone - mx) / edgeZone;
+            dx = -(ratio * ratio);
+        } else if (mx > cw - edgeZone && mx <= cw) {
+            const ratio = (mx - (cw - edgeZone)) / edgeZone;
+            dx = ratio * ratio;
+        }
+
+        if (my >= 0 && my < edgeZone) {
+            const ratio = (edgeZone - my) / edgeZone;
+            dy = -(ratio * ratio);
+        } else if (my > ch - edgeZone && my <= ch) {
+            const ratio = (my - (ch - edgeZone)) / edgeZone;
+            dy = ratio * ratio;
+        }
+
+        minimapEdgeDir.x = dx;
+        minimapEdgeDir.y = dy;
+
+        if ((dx !== 0 || dy !== 0) && !minimapAutoScrollId) {
+            const step = () => {
+                if (!minimapIsOpen || minimapIsCollapsed) {
+                    stopMinimapEdgeAutoScroll();
+                    return;
+                }
+                const data = minimapCanvas && minimapCanvas._mapData;
+                if (!data || (!minimapEdgeDir.x && !minimapEdgeDir.y)) {
+                    stopMinimapEdgeAutoScroll();
+                    return;
+                }
+
+                if (!minimapFocusAnchor) {
+                    const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+                    const scale = (ws && ws.scale) || 1;
+                    const curLeft = -((ws && ws.scrollX) || 0) / scale;
+                    const curTop = -((ws && ws.scrollY) || 0) / scale;
+                    minimapFocusAnchor = {
+                        x: curLeft + (data.viewW / scale) / 2,
+                        y: curTop + (data.viewH / scale) / 2
+                    };
+                }
+
+                const speed = 7.0;
+                minimapFocusAnchor.x += (minimapEdgeDir.x * speed) / data.zoom;
+                minimapFocusAnchor.y += (minimapEdgeDir.y * speed) / data.zoom;
+
+                renderMinimap();
+                minimapAutoScrollId = requestAnimationFrame(step);
+            };
+            minimapAutoScrollId = requestAnimationFrame(step);
+        } else if (dx === 0 && dy === 0) {
+            stopMinimapEdgeAutoScroll();
+        }
+    }
+
+    function renderMinimap() {
+        if (!minimapIsOpen || minimapIsCollapsed || !minimapCanvas) return;
+        const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+        if (!ws) return;
+
+        const ctx = minimapCanvas.getContext("2d");
+        const cw = minimapCanvas.width;
+        const ch = minimapCanvas.height;
+        ctx.clearRect(0, 0, cw, ch);
+
+        const inj = ws.getInjectionDiv ? ws.getInjectionDiv() : document.body;
+        const viewW = inj.clientWidth || 1000;
+        const viewH = inj.clientHeight || 800;
+        const scale = ws.scale || 1;
+
+        const curLeft = -ws.scrollX / scale;
+        const curTop = -ws.scrollY / scale;
+        const curRight = curLeft + (viewW / scale);
+        const curBottom = curTop + (viewH / scale);
+
+        const b = getWorkspaceBounds(ws);
+        const pad = 200;
+        const mapMinX = Math.min(b.minX, curLeft) - pad;
+        const mapMinY = Math.min(b.minY, curTop) - pad;
+        const mapMaxX = Math.max(b.maxX, curRight) + pad;
+        const mapMaxY = Math.max(b.maxY, curBottom) + pad;
+        const mapW = mapMaxX - mapMinX;
+        const mapH = mapMaxY - mapMinY;
+
+        const mult = minimapZoom;
+        const baseZoom = Math.min(cw / mapW, ch / mapH);
+        const zoom = baseZoom * mult;
+
+        let offX, offY;
+        if (minimapFocusAnchor) {
+            offX = (cw / 2) - (minimapFocusAnchor.x - mapMinX) * zoom;
+            offY = (ch / 2) - (minimapFocusAnchor.y - mapMinY) * zoom;
+        } else {
+            offX = (cw - mapW * zoom) / 2;
+            offY = (ch - mapH * zoom) / 2;
+        }
+
+        const toMapX = (x) => offX + (x - mapMinX) * zoom;
+        const toMapY = (y) => offY + (y - mapMinY) * zoom;
+
+        minimapCanvas._mapData = { mapMinX, mapMinY, zoom, offX, offY, viewW, viewH, scale };
+
+        const allBlocks = ws.getAllBlocks ? ws.getAllBlocks(false) : [];
+        const topBlocks = ws.getTopBlocks ? ws.getTopBlocks(false) : [];
+
+        ctx.fillStyle = "rgba(42, 54, 68, 0.45)";
+        ctx.strokeStyle = "rgba(68, 85, 105, 0.6)";
+        ctx.lineWidth = 1;
+        for (const block of topBlocks) {
+            if (block.type === "subroutineBlock" || block.type === "ruleBlock") continue;
+            const xy = block.getRelativeToSurfaceXY ? block.getRelativeToSurfaceXY() : { x: 0, y: 0 };
+            const hw = block.getHeightWidth ? block.getHeightWidth() : { width: 80, height: 40 };
+            const bx = toMapX(xy.x);
+            const by = toMapY(xy.y);
+            const bw = Math.max(4, hw.width * zoom);
+            const bh = Math.max(4, hw.height * zoom);
+            ctx.fillRect(bx, by, bw, bh);
+            ctx.strokeRect(bx, by, bw, bh);
+        }
+
+        for (const block of allBlocks) {
+            if (block.type !== "ruleBlock") continue;
+            const bnd = getRuleMapBounds(block);
+            const bx = toMapX(bnd.x);
+            const by = toMapY(bnd.y);
+            const bw = Math.max(4, bnd.width * zoom);
+            const bh = Math.max(4, bnd.height * zoom);
+
+            ctx.fillStyle = "rgba(168, 43, 107, 0.75)";
+            ctx.fillRect(bx, by, bw, bh);
+            ctx.strokeStyle = "rgba(255, 115, 185, 0.95)";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx + 0.5, by + 0.5, Math.max(1, bw - 1), Math.max(1, bh - 1));
+        }
+
+        for (const block of allBlocks) {
+            if (block.type !== "subroutineBlock") continue;
+            const xy = block.getRelativeToSurfaceXY ? block.getRelativeToSurfaceXY() : { x: 0, y: 0 };
+            const hw = block.getHeightWidth ? block.getHeightWidth() : { width: 80, height: 40 };
+            const bx = toMapX(xy.x);
+            const by = toMapY(xy.y);
+            const bw = Math.max(4, hw.width * zoom);
+            const bh = Math.max(4, hw.height * zoom);
+
+            ctx.fillStyle = "rgba(145, 78, 32, 0.85)";
+            ctx.fillRect(bx, by, bw, bh);
+            ctx.strokeStyle = "rgba(225, 155, 95, 0.95)";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+        }
+
+        const vx = toMapX(curLeft);
+        const vy = toMapY(curTop);
+        const vw = (viewW / scale) * zoom;
+        const vh = (viewH / scale) * zoom;
+
+        ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+        ctx.fillRect(vx, vy, vw, vh);
+        ctx.strokeStyle = "#55dfff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(vx, vy, vw, vh);
+    }
+
+    function updateHoveredBlockInfo(mx, my) {
+        if (!minimapInfoBar) return;
+        const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+        const data = minimapCanvas && minimapCanvas._mapData;
+        if (!ws || !data) {
+            minimapInfoBar.textContent = "---";
+            return;
+        }
+
+        const wsX = data.mapMinX + (mx - data.offX) / data.zoom;
+        const wsY = data.mapMinY + (my - data.offY) / data.zoom;
+
+        const allBlocks = ws.getAllBlocks ? ws.getAllBlocks(false) : [];
+        let found = null;
+        let bestArea = Infinity;
+
+        for (const block of allBlocks) {
+            if (block.type !== "ruleBlock" && block.type !== "subroutineBlock") continue;
+            const xy = block.getRelativeToSurfaceXY ? block.getRelativeToSurfaceXY() : { x: 0, y: 0 };
+            const hw = block.getHeightWidth ? block.getHeightWidth() : { width: 80, height: 40 };
+            const left = xy.x;
+            const top = xy.y;
+            const right = xy.x + hw.width;
+            const bottom = xy.y + hw.height;
+
+            if (wsX >= left && wsX <= right && wsY >= top && wsY <= bottom) {
+                const area = Math.max(1, hw.width) * Math.max(1, hw.height);
+                if (area < bestArea) {
+                    bestArea = area;
+                    found = block;
+                }
+            }
+        }
+
+        const ja = getPortalLanguage() === "ja";
+        if (found) {
+            if (found.type === "ruleBlock") {
+                const name = getRuleBlockName(found) || (ja ? "(無名のルール)" : "(Unnamed Rule)");
+                minimapInfoBar.textContent = `${ja ? "[ルール] " : "[Rule] "} ${name}`;
+                minimapInfoBar.style.color = "#ff85c8";
+            } else {
+                const name = getSubroutineBlockName(found) || (ja ? "(無名のサブルーチン)" : "(Unnamed Subroutine)");
+                minimapInfoBar.textContent = `${ja ? "[サブルーチン] " : "[Subroutine] "} ${name}`;
+                minimapInfoBar.style.color = "#f0a66d";
             }
         } else {
-            // Ruleブロックの場合
-            entries.push(menuItem("ListName → File", () => {
-                const data = getContextListData();
-                if (!data) return;
-                exportTextFile(data.block, data.names);
-                removeFloatingMenu();
-            }));
-
-            if (jpActive) {
-                entries.push(menuItem("ListName → File (E,J)", async () => {
-                    const data = getContextListData();
-                    if (!data) return;
-                    await exportTranslatedTextFile(data.block, data.names);
-                    removeFloatingMenu();
-                }));
-            }
+            minimapInfoBar.textContent = "---";
+            minimapInfoBar.style.color = "#7b8b98";
         }
-
-        entries.forEach(entry => panel.appendChild(entry));
-
-        panel.addEventListener("mouseenter", cancelCloseFloatingMenu);
-        panel.addEventListener("mouseleave", scheduleCloseFloatingMenu);
-
-        anchor.appendChild(panel);
-
-        const panelRect = panel.getBoundingClientRect();
-        if (panelRect.right > window.innerWidth) {
-            panel.style.left = `${Math.max(0, window.innerWidth - panelRect.width - 8)}px`;
-        }
-        if (panelRect.bottom > window.innerHeight) {
-            panel.style.top = `${Math.max(0, window.innerHeight - panelRect.height - 8)}px`;
-        }
-
-        return panel;
     }
 
-    function addSelectionListMenu(submenu) {
-        if (!submenu || submenu.querySelector('[data-selection-list-plugin="root"]')) return;
-        const item = document.createElement("div");
-        item.setAttribute("data-selection-list-plugin", "root");
-        item.className = "selection-list-plugin-menu-item";
-        Object.assign(item.style, {
-            padding: "5px 18px",
-            whiteSpace: "nowrap",
-            background: "rgb(22, 29, 30)",
-            color: "#ffffff",
-            cursor: "pointer",
-            fontSize: "15px",
-            lineHeight: "1.3",
-            borderTop: "1px solid #3a4648",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            width: "100%"
+    function findBlockAtWorkspacePos(ws, wsX, wsY) {
+        const allBlocks = ws && ws.getAllBlocks ? ws.getAllBlocks(false) : [];
+        let found = null;
+        let bestArea = Infinity;
+
+        for (const block of allBlocks) {
+            if (block.type !== "ruleBlock" && block.type !== "subroutineBlock") continue;
+
+            let left, top, width, height;
+            if (block.type === "ruleBlock") {
+                const bnd = getRuleMapBounds(block);
+                left = bnd.x;
+                top = bnd.y;
+                width = bnd.width;
+                height = bnd.height;
+            } else {
+                const xy = block.getRelativeToSurfaceXY ? block.getRelativeToSurfaceXY() : { x: 0, y: 0 };
+                const hw = block.getHeightWidth ? block.getHeightWidth() : { width: 80, height: 40 };
+                left = xy.x;
+                top = xy.y;
+                width = hw.width;
+                height = hw.height;
+            }
+
+            if (wsX >= left && wsX <= left + width && wsY >= top && wsY <= top + height) {
+                const area = Math.max(1, width) * Math.max(1, height);
+                if (area < bestArea) {
+                    bestArea = area;
+                    found = block;
+                }
+            }
+        }
+        return found;
+    }
+
+    function moveWorkspaceToMapPos(mx, my, snapToBlockTopLeft = false) {
+        const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+        const data = minimapCanvas && minimapCanvas._mapData;
+        if (!ws || !data) return;
+
+        let wsX = data.mapMinX + (mx - data.offX) / data.zoom;
+        let wsY = data.mapMinY + (my - data.offY) / data.zoom;
+
+        let targetScrollX;
+        let targetScrollY;
+
+        if (snapToBlockTopLeft) {
+            const targetBlock = findBlockAtWorkspacePos(ws, wsX, wsY);
+            if (targetBlock && typeof targetBlock.getRelativeToSurfaceXY === "function") {
+                const xy = targetBlock.getRelativeToSurfaceXY();
+                targetScrollX = -(xy.x * data.scale) + 50;
+                targetScrollY = -(xy.y * data.scale) + 50;
+            } else {
+                targetScrollX = -(wsX * data.scale) + (data.viewW / 2);
+                targetScrollY = -(wsY * data.scale) + (data.viewH / 2);
+            }
+        } else {
+            targetScrollX = -(wsX * data.scale) + (data.viewW / 2);
+            targetScrollY = -(wsY * data.scale) + (data.viewH / 2);
+        }
+        ws.scrollX = targetScrollX;
+        ws.scrollY = targetScrollY;
+
+        if (typeof ws.translate === "function") {
+            ws.translate(targetScrollX, targetScrollY);
+        }
+        if (typeof ws.scroll === "function") {
+            try { ws.scroll(targetScrollX, targetScrollY); } catch (_) { }
+        }
+        renderMinimap();
+    }
+
+    function makeMinimapPanelDraggable(panel, handle) {
+        handle.addEventListener("pointerdown", event => {
+            if (event.button !== 0 || event.target.tagName === "BUTTON") return;
+            const rect = panel.getBoundingClientRect();
+            minimapDragState = {
+                pointerId: event.pointerId,
+                offsetX: event.clientX - rect.left,
+                offsetY: event.clientY - rect.top,
+                startX: event.clientX,
+                startY: event.clientY,
+                hasMoved: false
+            };
+            handle.setPointerCapture(event.pointerId);
+            event.preventDefault();
         });
+
+        handle.addEventListener("pointermove", event => {
+            if (!minimapDragState || minimapDragState.pointerId !== event.pointerId) return;
+
+            const dx = Math.abs(event.clientX - minimapDragState.startX);
+            const dy = Math.abs(event.clientY - minimapDragState.startY);
+            if (dx > 4 || dy > 4) {
+                minimapDragState.hasMoved = true;
+            }
+
+            if (!minimapDragState.hasMoved) return;
+
+            const left = Math.max(0, Math.min(window.innerWidth - panel.offsetWidth,
+                event.clientX - minimapDragState.offsetX));
+            const top = Math.max(0, Math.min(window.innerHeight - panel.offsetHeight,
+                event.clientY - minimapDragState.offsetY));
+            panel.style.left = left + "px";
+            panel.style.top = top + "px";
+            panel.style.right = "auto";
+        });
+
+        const endDrag = event => {
+            if (!minimapDragState || minimapDragState.pointerId !== event.pointerId) return;
+            const hasMoved = minimapDragState.hasMoved;
+            minimapDragState = null;
+            try { handle.releasePointerCapture(event.pointerId); } catch (_) { }
+
+            if (!hasMoved) {
+                toggleMinimapCollapse();
+            }
+        };
+
+        handle.addEventListener("pointerup", endDrag);
+        handle.addEventListener("pointercancel", endDrag);
+    }
+
+    function toggleMinimapCollapse() {
+        if (!minimapPanel || !minimapCanvas) return;
+        minimapIsCollapsed = !minimapIsCollapsed;
+
+        if (minimapIsCollapsed) {
+            minimapCanvas.style.display = "none";
+            if (minimapInfoBar) minimapInfoBar.style.display = "none";
+            stopMinimapLoop();
+        } else {
+            minimapCanvas.style.display = "block";
+            if (minimapInfoBar) minimapInfoBar.style.display = "flex";
+            startMinimapLoop();
+        }
+    }
+
+    function startMinimapLoop() {
+        stopMinimapLoop();
+        if (!minimapIsOpen || minimapIsCollapsed) return;
+        const loop = () => {
+            renderMinimap();
+            if (minimapIsOpen && !minimapIsCollapsed) {
+                minimapAnimId = requestAnimationFrame(loop);
+            }
+        };
+        loop();
+    }
+
+    function stopMinimapLoop() {
+        stopMinimapEdgeAutoScroll();
+        if (minimapAnimId) {
+            cancelAnimationFrame(minimapAnimId);
+            minimapAnimId = null;
+        }
+    }
+
+    function createMinimapPanel() {
+        if (minimapPanel) return;
+        const ja = getPortalLanguage() === "ja";
+
+        const panel = document.createElement("div");
+        panel.id = "bf6-minimap-panel";
+        panel.style.cssText = [
+            "position:fixed", "z-index:2147483640", "top:60px", "right:20px",
+            "width:520px", "background:rgba(20,26,34,.96)", "border:1px solid #667381",
+            "border-radius:6px", "box-shadow:0 8px 30px rgba(0,0,0,.6)", "display:none",
+            "flex-direction:column", "user-select:none", "overflow:hidden"
+        ].join(";");
+
+        const header = document.createElement("div");
+        header.style.cssText = [
+            "height:28px", "background:#2b3440", "display:flex", "align-items:center",
+            "padding:0 8px 0 10px", "font-size:13px", "font-weight:bold", "color:#fff",
+            "cursor:move"
+        ].join(";");
+        header.title = ja ? "ドラッグで移動 / クリックで折りたたみ・展開" : "Drag to move / Click to collapse or expand";
+
+        const titleText = document.createElement("span");
+        titleText.textContent = ja ? "全体マップ (移動)" : "Navigate with Minimap";
+        titleText.style.cssText = "flex:1;pointer-events:none;";
+        header.appendChild(titleText);
+
+        const closeBtn = document.createElement("button");
+        closeBtn.textContent = "✕";
+        closeBtn.title = ja ? "完全に閉じる" : "Close";
+        closeBtn.style.cssText = "background:transparent;border:0;color:#aaa;cursor:pointer;font-size:16px;line-height:28px;padding:0 4px;";
+        closeBtn.onclick = (e) => {
+            e.stopPropagation();
+            toggleMinimap(false);
+        };
+        header.appendChild(closeBtn);
+
+        makeMinimapPanelDraggable(panel, header);
+
+        const infoBar = document.createElement("div");
+        infoBar.style.cssText = [
+            "height:44px", "background:#171d24", "border-top:1px solid #333d4b",
+            "border-bottom:1px solid #333d4b", "display:flex", "align-items:center",
+            "padding:0 10px", "font-size:22px", "font-weight:bold", "color:#7b8b98",
+            "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"
+        ].join(";");
+        infoBar.textContent = "---";
+        minimapInfoBar = infoBar;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 518;
+        canvas.height = 360;
+        canvas.style.cssText = "background:#12161c;cursor:crosshair;display:block;width:518px;height:360px;";
+
+        let dragState = null;
+        canvas.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0) return;
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            const data = canvas._mapData;
+            const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+
+            let anchorX = minimapFocusAnchor ? minimapFocusAnchor.x : null;
+            let anchorY = minimapFocusAnchor ? minimapFocusAnchor.y : null;
+
+            if ((anchorX == null || anchorY == null) && data && ws) {
+                const scale = ws.scale || 1;
+                const curLeft = -(ws.scrollX || 0) / scale;
+                const curTop = -(ws.scrollY || 0) / scale;
+                anchorX = curLeft + (data.viewW / scale) / 2;
+                anchorY = curTop + (data.viewH / scale) / 2;
+            }
+
+            dragState = {
+                pointerId: e.pointerId,
+                startX: mx,
+                startY: my,
+                lastX: mx,
+                lastY: my,
+                startAnchorX: anchorX,
+                startAnchorY: anchorY,
+                hasPanned: false
+            };
+            canvas.setPointerCapture(e.pointerId);
+        });
+
+        canvas.addEventListener("pointermove", (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+
+            if (dragState && dragState.pointerId === e.pointerId) {
+                const totalDx = mx - dragState.startX;
+                const totalDy = my - dragState.startY;
+                if (!dragState.hasPanned && Math.hypot(totalDx, totalDy) > 4) {
+                    dragState.hasPanned = true;
+                }
+
+                if (dragState.hasPanned) {
+                    const data = canvas._mapData;
+                    if (data && dragState.startAnchorX != null && dragState.startAnchorY != null) {
+                        minimapFocusAnchor = {
+                            x: dragState.startAnchorX - totalDx / data.zoom,
+                            y: dragState.startAnchorY - totalDy / data.zoom
+                        };
+                        renderMinimap();
+                    }
+                    updateMinimapEdgeAutoScroll(mx, my);
+                }
+            } else {
+                stopMinimapEdgeAutoScroll();
+            }
+
+            updateHoveredBlockInfo(mx, my);
+        });
+
+        canvas.addEventListener("pointerleave", () => {
+            if (minimapInfoBar) {
+                minimapInfoBar.textContent = "---";
+                minimapInfoBar.style.color = "#7b8b98";
+            }
+        });
+
+        const stopDrag = (e) => {
+            stopMinimapEdgeAutoScroll();
+            if (dragState && dragState.pointerId === e.pointerId) {
+                const wasClick = !dragState.hasPanned;
+                const clickX = dragState.startX;
+                const clickY = dragState.startY;
+                dragState = null;
+                try { canvas.releasePointerCapture(e.pointerId); } catch (_) { }
+
+                if (wasClick) {
+                    moveWorkspaceToMapPos(clickX, clickY, true);
+                }
+            }
+        };
+
+        canvas.addEventListener("pointerup", stopDrag);
+        canvas.addEventListener("pointercancel", stopDrag);
+
+        canvas.addEventListener("wheel", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            const data = canvas._mapData;
+
+            const focusWsX = data ? data.mapMinX + (mx - data.offX) / data.zoom : null;
+            const focusWsY = data ? data.mapMinY + (my - data.offY) / data.zoom : null;
+
+            const stepFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+            minimapZoom = Math.max(1, Math.min(4, minimapZoom * stepFactor));
+
+            if (minimapZoom <= 1.001) {
+                minimapZoom = 1;
+                minimapFocusAnchor = null;
+            } else if (focusWsX != null && focusWsY != null && data) {
+                const cw = canvas.width;
+                const ch = canvas.height;
+                const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
+                const inj = ws && ws.getInjectionDiv ? ws.getInjectionDiv() : document.body;
+                const viewW = inj ? (inj.clientWidth || 1000) : 1000;
+                const viewH = inj ? (inj.clientHeight || 800) : 800;
+                const b = ws ? getWorkspaceBounds(ws) : { minX: 0, minY: 0, maxX: 1000, maxY: 1000 };
+                const scale = (ws && ws.scale) || 1;
+                const curLeft = -((ws && ws.scrollX) || 0) / scale;
+                const curTop = -((ws && ws.scrollY) || 0) / scale;
+                const pad = 200;
+                const mapMinX = Math.min(b.minX, curLeft) - pad;
+                const mapMinY = Math.min(b.minY, curTop) - pad;
+                const mapMaxX = Math.max(b.maxX, curLeft + viewW / scale) + pad;
+                const mapMaxY = Math.max(b.maxY, curTop + viewH / scale) + pad;
+                const baseZoom = Math.min(cw / (mapMaxX - mapMinX), ch / (mapMaxY - mapMinY));
+                const nextZoom = baseZoom * minimapZoom;
+
+                minimapFocusAnchor = {
+                    x: focusWsX - (mx - cw / 2) / nextZoom,
+                    y: focusWsY - (my - ch / 2) / nextZoom
+                };
+            }
+
+            renderMinimap();
+            updateHoveredBlockInfo(mx, my);
+        }, { passive: false });
+
+        panel.appendChild(header);
+        panel.appendChild(infoBar);
+        panel.appendChild(canvas);
+        document.body.appendChild(panel);
+
+        minimapPanel = panel;
+        minimapCanvas = canvas;
+    }
+
+    function toggleMinimap(force) {
+        createMinimapPanel();
+        minimapIsOpen = typeof force === "boolean" ? force : !minimapIsOpen;
+        minimapPanel.style.display = minimapIsOpen ? "flex" : "none";
+
+        if (minimapIsOpen) {
+            if (minimapIsCollapsed) {
+                minimapIsCollapsed = false;
+                if (minimapCanvas) minimapCanvas.style.display = "block";
+                if (minimapInfoBar) minimapInfoBar.style.display = "flex";
+            }
+            startMinimapLoop();
+        } else {
+            stopMinimapLoop();
+        }
+        updateMinimapButtonUI(); // ★この1行を追加
+    }
+        
+
+
+    function initScrollWheel() {
+        if (wheelListenerAttached) return;
+        window.addEventListener("wheel", handleWorkspaceWheel, { passive: false, capture: true });
+        wheelListenerAttached = true;
+    }
+
+    function minimapMenuText() {
+        return getPortalLanguage() === "ja" ? "全体マップで移動" : "Navigate with Minimap";
+    }
+
+    function registerMenus() {
+        if (menusRegistered) return;
+        const Scope = _Blockly.ContextMenuRegistry.ScopeType;
+
+        const subroutineItem = {
+            id: "blockUtilityGoToSubroutine",
+            displayText: () => subroutineText("target"),
+            scopeType: Scope.BLOCK,
+            weight: 89,
+            preconditionFn: scope => scope && scope.block &&
+                scope.block.type === "subroutineInstanceBlock" &&
+                getSubroutineInstanceName(scope.block) ? "enabled" : "hidden",
+            callback: scope => {
+                if (scope && scope.block) goToSubroutineBlock(scope.block);
+            }
+        };
+        plugin.registerItem(subroutineItem);
+        _Blockly.ContextMenuRegistry.registry.register(subroutineItem);
+
+        const sourceItem = {
+            id: "blockUtilityGoToSubroutineSource",
+            displayText: () => subroutineText("source"),
+            scopeType: Scope.BLOCK,
+            weight: 88,
+            preconditionFn: scope => scope && scope.block &&
+                scope.block.type === "subroutineBlock" &&
+                getSubroutineBlockName(scope.block) ? "enabled" : "hidden",
+            callback: scope => {
+                if (scope && scope.block) goToSubroutineSource(scope.block);
+            }
+        };
+        plugin.registerItem(sourceItem);
+        _Blockly.ContextMenuRegistry.registry.register(sourceItem);
+
+        const blockSearchItem = {
+            id: "blockUtilityBlockSearch",
+            displayText: () => blockSearchText(),
+            scopeType: Scope.BLOCK,
+            weight: 86,
+            preconditionFn: scope => scope && scope.block ? "enabled" : "hidden",
+            callback: scope => {
+                openBlockSearch(scope && scope.block ? scope.block : null);
+            }
+        };
+        plugin.registerItem(blockSearchItem);
+        _Blockly.ContextMenuRegistry.registry.register(blockSearchItem);
+
+        const workspaceBlockSearchItem = {
+            id: "blockUtilityBlockSearchWorkspace",
+            displayText: () => blockSearchText(),
+            scopeType: Scope.WORKSPACE,
+            weight: 86,
+            preconditionFn: () => "enabled",
+            callback: () => {
+                openBlockSearch(null);
+            }
+        };
+        plugin.registerItem(workspaceBlockSearchItem);
+        _Blockly.ContextMenuRegistry.registry.register(workspaceBlockSearchItem);
+
+        const ruleNumberItem = {
+            id: "blockUtilityAddRuleNumbers",
+            displayText: () => ruleNumberText(),
+            scopeType: Scope.BLOCK,
+            weight: 87,
+            preconditionFn: scope => scope && scope.block &&
+                scope.block.type === "modBlock" ? "enabled" : "hidden",
+            callback: scope => {
+                if (scope && scope.block) renumberRulesInMod(scope.block);
+            }
+        };
+        plugin.registerItem(ruleNumberItem);
+        _Blockly.ContextMenuRegistry.registry.register(ruleNumberItem);
+
+        const minimapWorkspaceItem = {
+            id: "blockUtilityMinimapWorkspace",
+            displayText: () => minimapMenuText(),
+            scopeType: Scope.WORKSPACE,
+            weight: 85,
+            preconditionFn: () => "enabled",
+            callback: () => {
+                toggleMinimap(true);
+            }
+        };
+        plugin.registerItem(minimapWorkspaceItem);
+        _Blockly.ContextMenuRegistry.registry.register(minimapWorkspaceItem);
+
+        const minimapBlockItem = {
+            id: "blockUtilityMinimapBlock",
+            displayText: () => minimapMenuText(),
+            scopeType: Scope.BLOCK,
+            weight: 85,
+            preconditionFn: scope => scope && scope.block ? "enabled" : "hidden",
+            callback: () => {
+                toggleMinimap(true);
+            }
+        };
+        plugin.registerItem(minimapBlockItem);
+        _Blockly.ContextMenuRegistry.registry.register(minimapBlockItem);
+
+
+        menusRegistered = true;
+    }
+
+    // Portal の Option サブメニューは Blockly ContextMenuRegistry の parentId ではなく
+    // Experience Manager が生成する DOM (.bf6-experience-manager-options-submenu) に追加する。
+    let wheelOptionObserver = null;
+
+    function addWheelScrollOptionMenu(submenu) {
+        if (!submenu || submenu.querySelector('[data-block-utility-wheel-scroll="1"]')) return;
+
+        const item = document.createElement("div");
+        item.setAttribute("data-block-utility-wheel-scroll", "1");
+        item.style.cssText = [
+            "padding:5px 18px", "white-space:nowrap", "background:rgb(22, 29, 30)",
+            "color:#fff", "cursor:pointer", "font-size:15px", "line-height:1.3",
+            "border-top:1px solid #3a4648", "display:flex", "align-items:center",
+            "width:100%", "box-sizing:border-box"
+        ].join(";");
+
         const label = document.createElement("span");
-        label.textContent = "Selection List ▶     ";
+        label.style.cssText = "flex:1;";
+        const updateLabel = () => {
+            label.textContent = wheelScrollMenuText();
+        };
+        updateLabel();
         item.appendChild(label);
 
         item.addEventListener("mouseenter", () => {
             item.style.background = "rgb(48, 60, 62)";
-            cancelCloseFloatingMenu();
-            createFloatingMenu(item);
         });
         item.addEventListener("mouseleave", () => {
             item.style.background = "rgb(22, 29, 30)";
-            scheduleCloseFloatingMenu();
         });
+        item.addEventListener("click", event => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleWorkspaceWheelScroll();
+            updateLabel();
+        });
+
         submenu.appendChild(item);
     }
 
-    let isScanning = false;
-    function scan() {
-        if (isScanning) return;
-        isScanning = true;
+    function scanWheelScrollOptionMenu() {
         try {
-            const block = getCurrentContextBlock();
-            const eligible = isSelectionListBlock(block);
-            const submenus = document.querySelectorAll(".bf6-experience-manager-options-submenu");
-
-            for (const submenu of submenus) {
-                if (eligible) {
-                    addSelectionListMenu(submenu);
-                }
-            }
-            if (!eligible) {
-                removeFloatingMenu();
-            }
-        } finally {
-            isScanning = false;
-        }
+            document.querySelectorAll(".bf6-experience-manager-options-submenu").forEach(addWheelScrollOptionMenu);
+        } catch (_) { }
     }
 
-    function startObserver() {
-        if (observer) return;
-        observer = new MutationObserver(scan);
-        observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
-        scan();
+    function startWheelScrollOptionObserver() {
+        if (wheelOptionObserver) return;
+        wheelOptionObserver = new MutationObserver(scanWheelScrollOptionMenu);
+        wheelOptionObserver.observe(document.documentElement || document.body, {
+            childList: true,
+            subtree: true
+        });
+        scanWheelScrollOptionMenu();
     }
-    
-
-    document.addEventListener("contextmenu", event => {
-        try {
-            lastContextMenuX = Number.isFinite(event.clientX) ? event.clientX : 0;
-            lastContextMenuY = Number.isFinite(event.clientY) ? event.clientY : 0;
-            const blockEl = event.target?.closest?.("g.blocklyDraggable");
-            const id = blockEl?.getAttribute?.("data-id") || blockEl?.dataset?.id || null;
-            lastContextBlockId = id ? String(id) : null;
-            lastContextBlock = getBlockFromId(lastContextBlockId);
-            removeFloatingMenu();
-            setTimeout(scan, 0);
-        } catch (_) {
-            lastContextBlockId = null;
-            lastContextBlock = null;
-        }
-    }, true);
 
     plugin.initializeWorkspace = async function () {
-        startObserver();
-        scan();
+        try {
+            registerMenus();
+            initScrollWheel();
+            startWheelScrollOptionObserver();
+            startFontControlMonitor();
+            ensureSearchButton();
+            ensureMinimapButton();
+            window.addEventListener("resize", scheduleSearchButtonPositionUpdate, { passive: true });
+            setTimeout(updateSearchButtonPosition, 200);
+
+        } catch (e) {
+            if (BF2042Portal.Shared && typeof BF2042Portal.Shared.logError === "function") {
+                BF2042Portal.Shared.logError("BlockUtility initialization", String(e));
+            }
+        }
+    };
+
+    plugin.dispose = function () {
+        if (wheelOptionObserver) { try { wheelOptionObserver.disconnect(); } catch (_) { } wheelOptionObserver = null; }
+        // プラグインOFF時にフォント設定・バーを完全消去してデフォルト表示に戻す
+        stopFontControlMonitor();
+
+        window.removeEventListener("resize", scheduleSearchButtonPositionUpdate);
+        if (searchButtonRafId) {
+            cancelAnimationFrame(searchButtonRafId);
+            searchButtonRafId = null;
+        }
+        if (jaButtonStyleObserver) {
+            jaButtonStyleObserver.disconnect();
+            jaButtonStyleObserver = null;
+        }
+
+        // ★ ここにそのまま入れる ★
+        if (minimapButton) {
+            minimapButton.remove();
+            minimapButton = null;
+        }
     };
 })();
