@@ -1177,8 +1177,8 @@
         const ja = getPortalLanguage() === "ja";
         const state = isWorkspaceWheelScrollEnabled();
         return ja
-            ? `マウスホイール特殊スクロール: ${state ? "ON" : "OFF"}`
-            : `Modifier Wheel Scrolling: ${state ? "ON" : "OFF"}`;
+            ? `マウスホイール: ${state ? "ON" : "OFF"}`
+            : `Wheel Scrolling: ${state ? "ON" : "OFF"}`;
     }
 
     function toggleWorkspaceWheelScroll() {
