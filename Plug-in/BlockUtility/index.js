@@ -2109,6 +2109,7 @@
     // Portal の Option サブメニューは Blockly ContextMenuRegistry の parentId ではなく
     // Experience Manager が生成する DOM (.bf6-experience-manager-options-submenu) に追加する。
     let wheelOptionObserver = null;
+    let wheelOptionContextMenuHandler = null;
 
     function addWheelScrollOptionMenu(submenu) {
         if (!submenu || submenu.querySelector('[data-block-utility-wheel-scroll="1"]')) return;
@@ -2153,12 +2154,25 @@
     }
 
     function startWheelScrollOptionObserver() {
-        if (wheelOptionObserver) return;
-        wheelOptionObserver = new MutationObserver(scanWheelScrollOptionMenu);
-        wheelOptionObserver.observe(document.documentElement || document.body, {
-            childList: true,
-            subtree: true
-        });
+        if (!wheelOptionObserver) {
+            wheelOptionObserver = new MutationObserver(scanWheelScrollOptionMenu);
+            wheelOptionObserver.observe(document.documentElement || document.body, {
+                childList: true,
+                subtree: true
+            });
+        }
+
+        // Portal側が右クリックのたびに既存メニューの中身だけを再構築する場合に備え、
+        // メニュー表示直後にも複数回スキャンする（MutationObserverだけでは拾えない場合がある）。
+        if (!wheelOptionContextMenuHandler) {
+            wheelOptionContextMenuHandler = () => {
+                scanWheelScrollOptionMenu();
+                setTimeout(scanWheelScrollOptionMenu, 0);
+                setTimeout(scanWheelScrollOptionMenu, 50);
+                setTimeout(scanWheelScrollOptionMenu, 150);
+            };
+            document.addEventListener("contextmenu", wheelOptionContextMenuHandler, true);
+        }
         scanWheelScrollOptionMenu();
     }
 
@@ -2182,6 +2196,10 @@
 
     plugin.dispose = function () {
         if (wheelOptionObserver) { try { wheelOptionObserver.disconnect(); } catch (_) { } wheelOptionObserver = null; }
+        if (wheelOptionContextMenuHandler) {
+            document.removeEventListener("contextmenu", wheelOptionContextMenuHandler, true);
+            wheelOptionContextMenuHandler = null;
+        }
         // プラグインOFF時にフォント設定・バーを完全消去してデフォルト表示に戻す
         stopFontControlMonitor();
 
