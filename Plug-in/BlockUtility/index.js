@@ -1159,7 +1159,7 @@
     const WHEEL_SCROLL_MODE_STORAGE_KEY = "bf6-workspace-wheel-scroll-mode";
     const WHEEL_SCROLL_LEGACY_KEY = "bf6-workspace-wheel-scroll-enabled";
     const WHEEL_SCROLL_MODES = ["off", "zoom-shift-horizontal-ctrl-vertical", "vertical-shift-horizontal-ctrl-zoom"];
-    const WHEEL_SENSITIVITY = 3;
+    const WHEEL_SENSITIVITY = 4;
     function getWorkspaceWheelMode() {
         try {
             const saved = localStorage.getItem(WHEEL_SCROLL_MODE_STORAGE_KEY);
