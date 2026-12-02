@@ -1177,7 +1177,7 @@
     }
 
     function wheelModeLabels() {
-        return getPortalLanguage() === "ja"
+        return getPortalLanguage() === "ja" ? "マウスホイール ▶" : "Mouse Wheel ▶"
             ? ["OFF", "拡大ーS横ーC縦", "縦ーS横ーC拡大"]
             : ["OFF", "Zoom - Shift: Horizontal - Ctrl: Vertical", "Vertical - Shift: Horizontal - Ctrl: Zoom"];
     }
@@ -2147,7 +2147,7 @@
                 setWorkspaceWheelMode(mode);
                 closeWheelModeMenu();
                 const label = anchor.querySelector("[data-wheel-label]");
-                if (label) label.textContent = "マウスホイール ▶";
+                if (label) label.textContent = wheelMenuTitle();
             });
             panel.appendChild(option);
         });
@@ -2177,7 +2177,7 @@
         });
         const label = document.createElement("span");
         label.setAttribute("data-wheel-label", "1");
-        label.textContent = "マウスホイール ▶";
+        label.textContent = wheelMenuTitle();
         item.appendChild(label);
         item.addEventListener("mouseenter", () => {
             item.style.background = "rgb(48, 60, 62)";
