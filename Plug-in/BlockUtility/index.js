@@ -1155,99 +1155,96 @@
     }
 
     // ★ここまで追加（2）★
-    // ===== マウスホイール操作のON/OFF設定 =====
-    const WHEEL_SCROLL_STORAGE_KEY = "bf6-workspace-wheel-scroll-enabled";
+    // ===== マウスホイール操作モード設定 =====
+    const WHEEL_SCROLL_MODE_STORAGE_KEY = "bf6-workspace-wheel-scroll-mode";
+    const WHEEL_SCROLL_LEGACY_KEY = "bf6-workspace-wheel-scroll-enabled";
+    const WHEEL_SCROLL_MODES = ["off", "zoom-shift-horizontal-ctrl-vertical", "vertical-shift-horizontal-ctrl-zoom"];
 
-    function isWorkspaceWheelScrollEnabled() {
+    function getWorkspaceWheelMode() {
         try {
-            const value = localStorage.getItem(WHEEL_SCROLL_STORAGE_KEY);
-            return value === null ? true : value === "true";
-        } catch (_) {
-            return true;
-        }
-    }
-
-    function setWorkspaceWheelScrollEnabled(enabled) {
-        try {
-            localStorage.setItem(WHEEL_SCROLL_STORAGE_KEY, enabled ? "true" : "false");
+            const saved = localStorage.getItem(WHEEL_SCROLL_MODE_STORAGE_KEY);
+            if (WHEEL_SCROLL_MODES.includes(saved)) return saved;
+            // v2以前の設定を引き継ぐ（ONなら従来の拡大＋修飾キー動作）
+            const legacy = localStorage.getItem(WHEEL_SCROLL_LEGACY_KEY);
+            if (legacy === "false") return "off";
         } catch (_) { }
+        return "zoom-shift-horizontal-ctrl-vertical";
     }
 
-    function wheelScrollMenuText() {
-        const ja = getPortalLanguage() === "ja";
-        const state = isWorkspaceWheelScrollEnabled();
-        return ja
-            ? `マウスホイール: ${state ? "ON" : "OFF"}`
-            : `Wheel Scrolling: ${state ? "ON" : "OFF"}`;
+    function setWorkspaceWheelMode(mode) {
+        if (!WHEEL_SCROLL_MODES.includes(mode)) return;
+        try { localStorage.setItem(WHEEL_SCROLL_MODE_STORAGE_KEY, mode); } catch (_) { }
     }
 
-    function toggleWorkspaceWheelScroll() {
-        setWorkspaceWheelScrollEnabled(!isWorkspaceWheelScrollEnabled());
+    function wheelModeLabels() {
+        return getPortalLanguage() === "ja"
+            ? ["OFF", "拡大ーS横ーC縦", "縦ーS横ーC拡大"]
+            : ["OFF", "Zoom - Shift: Horizontal - Ctrl: Vertical", "Vertical - Shift: Horizontal - Ctrl: Zoom"];
     }
 
-    // ===== マウスホイールによるスクロール処理 =====
+    // ===== マウスホイールによるスクロール／拡大縮小処理 =====
     function handleWorkspaceWheel(event) {
-        const isShift = event.shiftKey;
-        const isCtrl = event.ctrlKey || event.metaKey;
-
-        if (!isWorkspaceWheelScrollEnabled()) return;
-        if (!isShift && !isCtrl) return;
+        const mode = getWorkspaceWheelMode();
+        if (mode === "off") return;
 
         if (event.target && typeof event.target.closest === "function") {
-            if (event.target.closest("#bf6-block-search-panel") || event.target.closest("input, textarea, select")) {
-                return;
-            }
+            if (event.target.closest("#bf6-block-search-panel") || event.target.closest("input, textarea, select")) return;
         }
 
         const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
         if (!ws) return;
-
         const injectionDiv = typeof ws.getInjectionDiv === "function" ? ws.getInjectionDiv() : null;
-        if (injectionDiv && !injectionDiv.contains(event.target)) {
-            return;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
+        if (injectionDiv && !injectionDiv.contains(event.target)) return;
 
         let delta = event.deltaY;
         if (event.deltaMode === 1) delta *= 33;
         else if (event.deltaMode === 2) delta *= 100;
+        if (!delta && event.deltaX) delta = event.deltaX;
+        if (!delta) return;
 
+        const isShift = event.shiftKey;
+        const isCtrl = event.ctrlKey || event.metaKey;
+        let action;
+        if (isShift) action = "horizontal";
+        else if (mode === "zoom-shift-horizontal-ctrl-vertical") action = isCtrl ? "vertical" : "zoom";
+        else action = isCtrl ? "zoom" : "vertical";
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        if (action === "zoom") {
+            if (typeof ws.zoom === "function") {
+                // Blockly zoom amount: positive = zoom in, negative = zoom out.
+                const amount = Math.max(-3, Math.min(3, -delta / 100));
+                if (amount) {
+                    try { ws.zoom(event.clientX, event.clientY, amount); } catch (_) { }
+                }
+            }
+            return;
+        }
+
+        const amount = delta;
         let deltaX = 0;
         let deltaY = 0;
-
-        if (isShift) {
-            const dx = event.deltaX !== 0 ? event.deltaX : delta;
+        if (action === "horizontal") {
+            const dx = event.deltaX !== 0 ? event.deltaX : amount;
             deltaX = -dx;
-        } else if (isCtrl) {
-            deltaY = -delta;
+        } else {
+            deltaY = -amount;
         }
 
         const newX = (ws.scrollX || 0) + deltaX;
         const newY = (ws.scrollY || 0) + deltaY;
-
         if (typeof ws.scroll === "function") {
-            try {
-                ws.scroll(newX, newY);
-                return;
-            } catch (_) { }
+            try { ws.scroll(newX, newY); return; } catch (_) { }
         }
-
         if (typeof ws.translate === "function") {
             ws.scrollX = newX;
             ws.scrollY = newY;
             ws.translate(newX, newY);
         }
-
         try {
-            if (ws.scrollbar) {
-                if (typeof ws.scrollbar.set === "function") {
-                    ws.scrollbar.set(newX, newY);
-                } else if (typeof ws.scrollbar.resize === "function") {
-                    ws.scrollbar.resize();
-                }
-            }
+            if (ws.scrollbar && typeof ws.scrollbar.set === "function") ws.scrollbar.set(newX, newY);
         } catch (_) { }
     }
 
@@ -2106,44 +2103,94 @@
         menusRegistered = true;
     }
 
-    // Portal の Option サブメニューは Blockly ContextMenuRegistry の parentId ではなく
-    // Experience Manager が生成する DOM (.bf6-experience-manager-options-submenu) に追加する。
+    // Portal の Option サブメニューDOMへ「マウスホイール ▶」と選択用フローティングメニューを追加。
     let wheelOptionObserver = null;
     let wheelOptionContextMenuHandler = null;
+    let wheelModeFloatingMenu = null;
+    let wheelModeCloseTimer = null;
+
+    function closeWheelModeMenu() {
+        if (wheelModeCloseTimer) { clearTimeout(wheelModeCloseTimer); wheelModeCloseTimer = null; }
+        if (wheelModeFloatingMenu) { wheelModeFloatingMenu.remove(); wheelModeFloatingMenu = null; }
+    }
+
+    function scheduleCloseWheelModeMenu() {
+        if (wheelModeCloseTimer) clearTimeout(wheelModeCloseTimer);
+        wheelModeCloseTimer = setTimeout(() => {
+            const root = document.querySelector('[data-block-utility-wheel-scroll="root"]');
+            if (!(root && root.matches(":hover")) && !(wheelModeFloatingMenu && wheelModeFloatingMenu.matches(":hover"))) closeWheelModeMenu();
+        }, 140);
+    }
+
+    function showWheelModeMenu(anchor) {
+        closeWheelModeMenu();
+        const panel = document.createElement("div");
+        panel.setAttribute("data-block-utility-wheel-scroll", "submenu");
+        Object.assign(panel.style, {
+            position: "fixed", zIndex: "2147483000", minWidth: "220px", width: "max-content",
+            background: "rgb(22, 29, 30)", border: "1px solid #465254", borderRadius: "4px",
+            boxShadow: "0 3px 10px rgba(0,0,0,.45)", padding: "3px 0", color: "#fff",
+            fontSize: "15px", boxSizing: "border-box"
+        });
+        const labels = wheelModeLabels();
+        const modes = WHEEL_SCROLL_MODES;
+        modes.forEach((mode, index) => {
+            const option = document.createElement("div");
+            option.textContent = `${getWorkspaceWheelMode() === mode ? "✓  " : "　"}${labels[index]}`;
+            Object.assign(option.style, {
+                padding: "6px 14px", whiteSpace: "nowrap", cursor: "pointer", lineHeight: "1.35"
+            });
+            option.addEventListener("mouseenter", () => { option.style.background = "rgb(48, 60, 62)"; });
+            option.addEventListener("mouseleave", () => { option.style.background = "transparent"; });
+            option.addEventListener("click", event => {
+                event.preventDefault(); event.stopPropagation();
+                setWorkspaceWheelMode(mode);
+                closeWheelModeMenu();
+                const label = anchor.querySelector("[data-wheel-label]");
+                if (label) label.textContent = "マウスホイール ▶";
+            });
+            panel.appendChild(option);
+        });
+        document.body.appendChild(panel);
+        const rect = anchor.getBoundingClientRect();
+        const panelRect = panel.getBoundingClientRect();
+        let left = rect.right - 2;
+        if (left + panelRect.width > window.innerWidth) left = Math.max(4, rect.left - panelRect.width + 2);
+        let top = rect.top;
+        if (top + panelRect.height > window.innerHeight) top = Math.max(4, window.innerHeight - panelRect.height - 4);
+        panel.style.left = `${left}px`;
+        panel.style.top = `${top}px`;
+        panel.addEventListener("mouseenter", () => { if (wheelModeCloseTimer) clearTimeout(wheelModeCloseTimer); });
+        panel.addEventListener("mouseleave", scheduleCloseWheelModeMenu);
+        wheelModeFloatingMenu = panel;
+    }
 
     function addWheelScrollOptionMenu(submenu) {
-        if (!submenu || submenu.querySelector('[data-block-utility-wheel-scroll="1"]')) return;
-
+        if (!submenu || submenu.querySelector('[data-block-utility-wheel-scroll="root"]')) return;
         const item = document.createElement("div");
-        item.setAttribute("data-block-utility-wheel-scroll", "1");
-        item.style.cssText = [
-            "padding:5px 18px", "white-space:nowrap", "background:rgb(22, 29, 30)",
-            "color:#fff", "cursor:pointer", "font-size:15px", "line-height:1.3",
-            "border-top:1px solid #3a4648", "display:flex", "align-items:center",
-            "width:100%", "box-sizing:border-box"
-        ].join(";");
-
+        item.setAttribute("data-block-utility-wheel-scroll", "root");
+        Object.assign(item.style, {
+            padding: "5px 18px", whiteSpace: "nowrap", background: "rgb(22, 29, 30)",
+            color: "#fff", cursor: "pointer", fontSize: "15px", lineHeight: "1.3",
+            borderTop: "1px solid #3a4648", display: "flex", justifyContent: "space-between",
+            alignItems: "center", width: "100%", boxSizing: "border-box"
+        });
         const label = document.createElement("span");
-        label.style.cssText = "flex:1;";
-        const updateLabel = () => {
-            label.textContent = wheelScrollMenuText();
-        };
-        updateLabel();
+        label.setAttribute("data-wheel-label", "1");
+        label.textContent = "マウスホイール ▶";
         item.appendChild(label);
-
         item.addEventListener("mouseenter", () => {
             item.style.background = "rgb(48, 60, 62)";
+            showWheelModeMenu(item);
         });
         item.addEventListener("mouseleave", () => {
             item.style.background = "rgb(22, 29, 30)";
+            scheduleCloseWheelModeMenu();
         });
         item.addEventListener("click", event => {
-            event.preventDefault();
-            event.stopPropagation();
-            toggleWorkspaceWheelScroll();
-            updateLabel();
+            event.preventDefault(); event.stopPropagation();
+            showWheelModeMenu(item);
         });
-
         submenu.appendChild(item);
     }
 
@@ -2196,6 +2243,7 @@
 
     plugin.dispose = function () {
         if (wheelOptionObserver) { try { wheelOptionObserver.disconnect(); } catch (_) { } wheelOptionObserver = null; }
+        closeWheelModeMenu();
         if (wheelOptionContextMenuHandler) {
             document.removeEventListener("contextmenu", wheelOptionContextMenuHandler, true);
             wheelOptionContextMenuHandler = null;
