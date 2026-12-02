@@ -2102,31 +2102,61 @@
         plugin.registerItem(minimapBlockItem);
         _Blockly.ContextMenuRegistry.registry.register(minimapBlockItem);
         // ===== ホイール拡張 ON/OFF メニュー =====
+        const safeRegister = (item) => {
+            const registry = _Blockly.ContextMenuRegistry.registry;
+            if (!registry) return;
+            try {
+                if (typeof registry.getItem === "function" && registry.getItem(item.id)) {
+                    registry.unregister(item.id);
+                }
+            } catch (_) { }
+            try {
+                plugin.registerItem(item);
+            } catch (_) { }
+            try {
+                registry.register(item);
+            } catch (e) {
+                console.warn("[BlockUtility] Menu register warning:", e);
+            }
+        };
+
+        // Option親メニューの存在判定 (options または portalExtensionsOptions)
+        const registry = _Blockly.ContextMenuRegistry.registry;
+        const optionsParentId = registry && typeof registry.getItem === "function"
+            ? (registry.getItem("options") ? "options" : (registry.getItem("portalExtensionsOptions") ? "portalExtensionsOptions" : null))
+            : null;
+
+        // ===== ホイール拡張 ON/OFF メニュー（ワークスペース用） =====
         const wheelScrollWorkspaceItem = {
             id: "blockUtilityToggleWheelScrollWorkspace",
-            displayText: () => wheelScrollMenuText(),
+            displayText: () => wheelScrollMenuText(!!optionsParentId),
             scopeType: Scope.WORKSPACE,
-            weight: 84,
+            weight: 200,
+            ...(optionsParentId ? { parentId: optionsParentId } : {}),
             preconditionFn: () => "enabled",
             callback: () => {
                 toggleWheelScroll();
             }
         };
-        plugin.registerItem(wheelScrollWorkspaceItem);
-        _Blockly.ContextMenuRegistry.registry.register(wheelScrollWorkspaceItem);
+        safeRegister(wheelScrollWorkspaceItem);
 
+        // ===== ホイール拡張 ON/OFF メニュー（ブロック用） =====
         const wheelScrollBlockItem = {
             id: "blockUtilityToggleWheelScrollBlock",
-            displayText: () => wheelScrollMenuText(),
+            displayText: () => wheelScrollMenuText(!!optionsParentId),
             scopeType: Scope.BLOCK,
-            weight: 84,
+            weight: 200,
+            ...(optionsParentId ? { parentId: optionsParentId } : {}),
             preconditionFn: scope => scope && scope.block ? "enabled" : "hidden",
             callback: () => {
                 toggleWheelScroll();
             }
         };
-        registerMenus()
+        safeRegister(wheelScrollBlockItem);
+
+        menusRegistered = true;
     }
+    
 
     plugin.initializeWorkspace = async function () {
         try {
