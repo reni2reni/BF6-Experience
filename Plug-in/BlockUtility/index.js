@@ -29,9 +29,13 @@
         } catch (_) { }
     }
 
-    function wheelScrollMenuText() {
+    function wheelScrollMenuText(isSubmenu) {
         const ja = getPortalLanguage() === "ja";
         const stateText = wheelScrollEnabled ? "ON" : "OFF";
+        // Optionサブメニュー内にあるときは「ホイール拡張 [ON]」、単独のときは「オプション > ホイール拡張 [ON]」
+        if (isSubmenu) {
+            return ja ? `ホイール拡張 [${stateText}]` : `Enhanced Wheel Scroll [${stateText}]`;
+        }
         return ja
             ? `オプション > ホイール拡張 [${stateText}]`
             : `Option > Enhanced Wheel Scroll [${stateText}]`;
@@ -2121,10 +2125,7 @@
                 toggleWheelScroll();
             }
         };
-        plugin.registerItem(wheelScrollBlockItem);
-        _Blockly.ContextMenuRegistry.registry.register(wheelScrollBlockItem);
-
-        menusRegistered = true;
+        registerMenus()
     }
 
     plugin.initializeWorkspace = async function () {
