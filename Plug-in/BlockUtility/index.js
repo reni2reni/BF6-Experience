@@ -1159,7 +1159,7 @@
     const WHEEL_SCROLL_MODE_STORAGE_KEY = "bf6-workspace-wheel-scroll-mode";
     const WHEEL_SCROLL_LEGACY_KEY = "bf6-workspace-wheel-scroll-enabled";
     const WHEEL_SCROLL_MODES = ["off", "zoom-shift-horizontal-ctrl-vertical", "vertical-shift-horizontal-ctrl-zoom"];
-
+    const WHEEL_SENSITIVITY = 2;
     function getWorkspaceWheelMode() {
         try {
             const saved = localStorage.getItem(WHEEL_SCROLL_MODE_STORAGE_KEY);
@@ -1215,7 +1215,7 @@
         if (action === "zoom") {
             if (typeof ws.zoom === "function") {
                 // Blockly zoom amount: positive = zoom in, negative = zoom out.
-                const amount = Math.max(-3, Math.min(3, -delta / 100));
+                const amount = Math.max(-3, Math.min(3, -delta / 100 * WHEEL_SENSITIVITY));
                 if (amount) {
                     try { ws.zoom(event.clientX, event.clientY, amount); } catch (_) { }
                 }
@@ -1228,9 +1228,9 @@
         let deltaY = 0;
         if (action === "horizontal") {
             const dx = event.deltaX !== 0 ? event.deltaX : amount;
-            deltaX = -dx;
+            deltaX = -dx * WHEEL_SENSITIVITY;
         } else {
-            deltaY = -amount;
+            deltaY = -amount * WHEEL_SENSITIVITY;
         }
 
         const newX = (ws.scrollX || 0) + deltaX;
