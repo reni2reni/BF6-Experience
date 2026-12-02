@@ -2102,38 +2102,71 @@
         plugin.registerItem(minimapBlockItem);
         _Blockly.ContextMenuRegistry.registry.register(minimapBlockItem);
 
-        // Option サブメニュー: 修飾キー + マウスホイールによるスクロールのON/OFF
-        const wheelScrollWorkspaceItem = {
-            id: "blockUtilityToggleWheelScrollWorkspace",
-            parentId: "option",
-            displayText: () => wheelScrollMenuText(),
-            scopeType: Scope.WORKSPACE,
-            weight: 1000,
-            preconditionFn: () => "enabled",
-            callback: () => toggleWorkspaceWheelScroll()
-        };
-        plugin.registerItem(wheelScrollWorkspaceItem);
-        _Blockly.ContextMenuRegistry.registry.register(wheelScrollWorkspaceItem);
-
-        const wheelScrollBlockItem = {
-            id: "blockUtilityToggleWheelScrollBlock",
-            parentId: "option",
-            displayText: () => wheelScrollMenuText(),
-            scopeType: Scope.BLOCK,
-            weight: 1000,
-            preconditionFn: scope => scope && scope.block ? "enabled" : "hidden",
-            callback: () => toggleWorkspaceWheelScroll()
-        };
-        plugin.registerItem(wheelScrollBlockItem);
-        _Blockly.ContextMenuRegistry.registry.register(wheelScrollBlockItem);
 
         menusRegistered = true;
+    }
+
+    // Portal の Option サブメニューは Blockly ContextMenuRegistry の parentId ではなく
+    // Experience Manager が生成する DOM (.bf6-experience-manager-options-submenu) に追加する。
+    let wheelOptionObserver = null;
+
+    function addWheelScrollOptionMenu(submenu) {
+        if (!submenu || submenu.querySelector('[data-block-utility-wheel-scroll="1"]')) return;
+
+        const item = document.createElement("div");
+        item.setAttribute("data-block-utility-wheel-scroll", "1");
+        item.style.cssText = [
+            "padding:5px 18px", "white-space:nowrap", "background:rgb(22, 29, 30)",
+            "color:#fff", "cursor:pointer", "font-size:15px", "line-height:1.3",
+            "border-top:1px solid #3a4648", "display:flex", "align-items:center",
+            "width:100%", "box-sizing:border-box"
+        ].join(";");
+
+        const label = document.createElement("span");
+        label.style.cssText = "flex:1;";
+        const updateLabel = () => {
+            label.textContent = wheelScrollMenuText();
+        };
+        updateLabel();
+        item.appendChild(label);
+
+        item.addEventListener("mouseenter", () => {
+            item.style.background = "rgb(48, 60, 62)";
+        });
+        item.addEventListener("mouseleave", () => {
+            item.style.background = "rgb(22, 29, 30)";
+        });
+        item.addEventListener("click", event => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleWorkspaceWheelScroll();
+            updateLabel();
+        });
+
+        submenu.appendChild(item);
+    }
+
+    function scanWheelScrollOptionMenu() {
+        try {
+            document.querySelectorAll(".bf6-experience-manager-options-submenu").forEach(addWheelScrollOptionMenu);
+        } catch (_) { }
+    }
+
+    function startWheelScrollOptionObserver() {
+        if (wheelOptionObserver) return;
+        wheelOptionObserver = new MutationObserver(scanWheelScrollOptionMenu);
+        wheelOptionObserver.observe(document.documentElement || document.body, {
+            childList: true,
+            subtree: true
+        });
+        scanWheelScrollOptionMenu();
     }
 
     plugin.initializeWorkspace = async function () {
         try {
             registerMenus();
             initScrollWheel();
+            startWheelScrollOptionObserver();
             startFontControlMonitor();
             ensureSearchButton();
             ensureMinimapButton();
@@ -2148,6 +2181,7 @@
     };
 
     plugin.dispose = function () {
+        if (wheelOptionObserver) { try { wheelOptionObserver.disconnect(); } catch (_) { } wheelOptionObserver = null; }
         // プラグインOFF時にフォント設定・バーを完全消去してデフォルト表示に戻す
         stopFontControlMonitor();
 
