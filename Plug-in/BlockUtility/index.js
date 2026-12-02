@@ -22,23 +22,19 @@
         }
     })();
 
-    function toggleWheelScroll() {
-        wheelScrollEnabled = !wheelScrollEnabled;
+    function setWheelScrollEnabled(val) {
+        wheelScrollEnabled = typeof val === "boolean" ? val : !wheelScrollEnabled;
         try {
             localStorage.setItem("bf6-wheel-scroll-enabled", String(wheelScrollEnabled));
         } catch (_) { }
     }
 
-    function wheelScrollMenuText(isSubmenu) {
+    function wheelScrollMenuText() {
         const ja = getPortalLanguage() === "ja";
         const stateText = wheelScrollEnabled ? "ON" : "OFF";
-        // Optionサブメニュー内にあるときは「ホイール拡張 [ON]」、単独のときは「オプション > ホイール拡張 [ON]」
-        if (isSubmenu) {
-            return ja ? `ホイール拡張 [${stateText}]` : `Enhanced Wheel Scroll [${stateText}]`;
-        }
         return ja
-            ? `オプション > ホイール拡張 [${stateText}]`
-            : `Option > Enhanced Wheel Scroll [${stateText}]`;
+            ? `ホイール拡張スクロール [${stateText}]`
+            : `Enhanced Wheel Scroll [${stateText}]`;
     }
 
     function getPortalLanguage() {
@@ -2101,7 +2097,38 @@
         };
         plugin.registerItem(minimapBlockItem);
         _Blockly.ContextMenuRegistry.registry.register(minimapBlockItem);
-        // ===== ホイール拡張 ON/OFF メニュー =====
+        // ===== 1. Portal Extensions の「Option >」サブメニューへの登録 =====
+        try {
+            const isJa = getPortalLanguage() === "ja";
+            const optName = isJa ? "ホイール拡張スクロール" : "Enhanced Wheel Scroll";
+            const optCallback = (val) => setWheelScrollEnabled(val);
+
+            const optionsPlugin = (typeof BF2042Portal !== "undefined" && BF2042Portal.Plugins && typeof BF2042Portal.Plugins.getPlugin === "function")
+                ? BF2042Portal.Plugins.getPlugin("Options")
+                : null;
+
+            if (optionsPlugin) {
+                if (typeof optionsPlugin.registerOption === "function") {
+                    try {
+                        optionsPlugin.registerOption("wheelScroll", optName, wheelScrollEnabled, optCallback);
+                    } catch (_) {
+                        optionsPlugin.registerOption({ id: "wheelScroll", name: optName, defaultValue: wheelScrollEnabled, callback: optCallback });
+                    }
+                } else if (typeof optionsPlugin.addOption === "function") {
+                    try {
+                        optionsPlugin.addOption("wheelScroll", optName, wheelScrollEnabled, optCallback);
+                    } catch (_) {
+                        optionsPlugin.addOption({ id: "wheelScroll", name: optName, defaultValue: wheelScrollEnabled, callback: optCallback });
+                    }
+                }
+            }
+
+            if (plugin && typeof plugin.registerOption === "function") {
+                plugin.registerOption("wheelScroll", optName, wheelScrollEnabled, optCallback);
+            }
+        } catch (_) { }
+
+        // ===== 2. 右クリックメニュー本体（全体マップの隣・weight:84）への登録 =====
         const safeRegister = (item) => {
             const registry = _Blockly.ContextMenuRegistry.registry;
             if (!registry) return;
@@ -2110,52 +2137,33 @@
                     registry.unregister(item.id);
                 }
             } catch (_) { }
-            try {
-                plugin.registerItem(item);
-            } catch (_) { }
-            try {
-                registry.register(item);
-            } catch (e) {
-                console.warn("[BlockUtility] Menu register warning:", e);
-            }
+            try { plugin.registerItem(item); } catch (_) { }
+            try { registry.register(item); } catch (_) { }
         };
 
-        // Option親メニューの存在判定 (options または portalExtensionsOptions)
-        const registry = _Blockly.ContextMenuRegistry.registry;
-        const optionsParentId = registry && typeof registry.getItem === "function"
-            ? (registry.getItem("options") ? "options" : (registry.getItem("portalExtensionsOptions") ? "portalExtensionsOptions" : null))
-            : null;
-
-        // ===== ホイール拡張 ON/OFF メニュー（ワークスペース用） =====
         const wheelScrollWorkspaceItem = {
             id: "blockUtilityToggleWheelScrollWorkspace",
-            displayText: () => wheelScrollMenuText(!!optionsParentId),
+            displayText: () => wheelScrollMenuText(),
             scopeType: Scope.WORKSPACE,
-            weight: 200,
-            ...(optionsParentId ? { parentId: optionsParentId } : {}),
+            weight: 84, // 全体マップ(85)のすぐ上・確実に見える位置
             preconditionFn: () => "enabled",
-            callback: () => {
-                toggleWheelScroll();
-            }
+            callback: () => setWheelScrollEnabled()
         };
         safeRegister(wheelScrollWorkspaceItem);
 
-        // ===== ホイール拡張 ON/OFF メニュー（ブロック用） =====
         const wheelScrollBlockItem = {
             id: "blockUtilityToggleWheelScrollBlock",
-            displayText: () => wheelScrollMenuText(!!optionsParentId),
+            displayText: () => wheelScrollMenuText(),
             scopeType: Scope.BLOCK,
-            weight: 200,
-            ...(optionsParentId ? { parentId: optionsParentId } : {}),
+            weight: 84,
             preconditionFn: scope => scope && scope.block ? "enabled" : "hidden",
-            callback: () => {
-                toggleWheelScroll();
-            }
+            callback: () => setWheelScrollEnabled()
         };
         safeRegister(wheelScrollBlockItem);
 
         menusRegistered = true;
     }
+    
     
 
     plugin.initializeWorkspace = async function () {
