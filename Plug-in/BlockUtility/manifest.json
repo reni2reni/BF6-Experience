@@ -1,7 +1,7 @@
 {
   "id": "BlockUtility",
   "name": "BlockUtility",
-  "version": "1.3.2",
+  "version": "1.3.5",
   "description": "BlockUtility for BF2042 Portal",
   "author": "reni2",
   "main": "index.js"
