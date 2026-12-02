@@ -10,7 +10,32 @@
     let minimapButton = null;
     let searchButton = null;
     let searchButtonResizeObserver = null;
-    let searchButtonMutationObserver = null; // ★これを追加
+    let searchButtonMutationObserver = null;
+
+    // ===== ホイール拡張のON/OFF設定 =====
+    let wheelScrollEnabled = (function () {
+        try {
+            const val = localStorage.getItem("bf6-wheel-scroll-enabled");
+            return val !== null ? val === "true" : true; // デフォルトはON
+        } catch (_) {
+            return true;
+        }
+    })();
+
+    function toggleWheelScroll() {
+        wheelScrollEnabled = !wheelScrollEnabled;
+        try {
+            localStorage.setItem("bf6-wheel-scroll-enabled", String(wheelScrollEnabled));
+        } catch (_) { }
+    }
+
+    function wheelScrollMenuText() {
+        const ja = getPortalLanguage() === "ja";
+        const stateText = wheelScrollEnabled ? "ON" : "OFF";
+        return ja
+            ? `オプション > ホイール拡張 [${stateText}]`
+            : `Option > Enhanced Wheel Scroll [${stateText}]`;
+    }
 
     function getPortalLanguage() {
         const candidates = [
@@ -1157,6 +1182,8 @@
     // ★ここまで追加（2）★
     // ===== マウスホイールによるスクロール処理 =====
     function handleWorkspaceWheel(event) {
+        if (!wheelScrollEnabled) return; // ★OFFの場合は通常動作にするため処理を抜ける
+
         const isShift = event.shiftKey;
         const isCtrl = event.ctrlKey || event.metaKey;
 
@@ -2070,6 +2097,32 @@
         };
         plugin.registerItem(minimapBlockItem);
         _Blockly.ContextMenuRegistry.registry.register(minimapBlockItem);
+        // ===== ホイール拡張 ON/OFF メニュー =====
+        const wheelScrollWorkspaceItem = {
+            id: "blockUtilityToggleWheelScrollWorkspace",
+            displayText: () => wheelScrollMenuText(),
+            scopeType: Scope.WORKSPACE,
+            weight: 84,
+            preconditionFn: () => "enabled",
+            callback: () => {
+                toggleWheelScroll();
+            }
+        };
+        plugin.registerItem(wheelScrollWorkspaceItem);
+        _Blockly.ContextMenuRegistry.registry.register(wheelScrollWorkspaceItem);
+
+        const wheelScrollBlockItem = {
+            id: "blockUtilityToggleWheelScrollBlock",
+            displayText: () => wheelScrollMenuText(),
+            scopeType: Scope.BLOCK,
+            weight: 84,
+            preconditionFn: scope => scope && scope.block ? "enabled" : "hidden",
+            callback: () => {
+                toggleWheelScroll();
+            }
+        };
+        plugin.registerItem(wheelScrollBlockItem);
+        _Blockly.ContextMenuRegistry.registry.register(wheelScrollBlockItem);
 
         menusRegistered = true;
     }
@@ -2092,7 +2145,11 @@
     };
 
     plugin.dispose = function () {
-        // プラグインOFF時にフォント設定・バーを完全消去してデフォルト表示に戻す
+        // ホイールリスナーの解除
+        if (wheelListenerAttached) {
+            window.removeEventListener("wheel", handleWorkspaceWheel, { capture: true });
+            wheelListenerAttached = false;
+        }
         stopFontControlMonitor();
 
         window.removeEventListener("resize", scheduleSearchButtonPositionUpdate);
