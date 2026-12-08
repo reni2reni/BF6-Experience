@@ -1031,10 +1031,15 @@
     // 追加
     // 8. 総ブロック数登録
     const registerBlockCounts = make(isJa ? '総ブロック数登録' : 'Register Block Counts', async () => {
+      // 誤操作防止の確認アラート
+      const confirmMsg = isJa
+        ? 'すべてのカテゴリのブロック数を、現在の数で上書き登録しますか？\n（アップデート後の増減を比較するための基準値になります）'
+        : 'Do you want to register all current block counts as the baseline?';
+      if (!window.confirm(confirmMsg)) return;
+
       const origText = registerBlockCounts._bf6Label.textContent;
       registerBlockCounts._bf6Label.textContent = isJa ? '全カテゴリスキャン中...' : 'Scanning...';
 
-      // CSPに違反しない安全なDOM巡回スキャンを実行
       const count = await scanAndRegisterAllCategoriesDOM();
 
       registerBlockCounts._bf6Label.textContent = isJa ? `登録完了 (${count}カテゴリ)` : `Saved (${count} categories)`;
@@ -2003,12 +2008,10 @@ try { localStorage.removeItem('bf6-project-menu-width'); } catch (_) {}
   window.addEventListener('resize', positionButton, true);
 })();
 
-
 // ========================================
-// Blockly Flyout ブロック数表示（CSP安全スキャン ＆ 正確照合）
+// Blockly Flyout ブロック数表示（ブロック色RGB直接解析 A黄色/B緑 分離）
 // ========================================
 
-// ユーザーがクリックした実際のカテゴリ行のラベル名をピンポイント記録
 let currentActiveCategoryName = null;
 
 ['pointerdown', 'mousedown', 'click'].forEach(evtName => {
@@ -2025,6 +2028,58 @@ let currentActiveCategoryName = null;
   }, true);
 });
 
+// カラーコード (HEX / RGB) をパース
+function parseRgbColor(colorStr) {
+  if (!colorStr) return null;
+  if (colorStr.startsWith('#')) {
+    let hex = colorStr.slice(1);
+    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+    const num = parseInt(hex, 16);
+    return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+  }
+  const match = colorStr.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (match) {
+    return { r: parseInt(match[1]), g: parseInt(match[2]), b: parseInt(match[3]) };
+  }
+  return null;
+}
+
+// フライアウト内に展開された「ブロック自身の色」からA(黄色)かB(緑)かを直接判定
+function getFlyoutBlockColorGroup() {
+  const flyout = document.querySelector('.blocklyFlyout');
+  if (!flyout) return null;
+
+  // ブロックの path 要素（着色面）を取得
+  const path = flyout.querySelector('.blocklyBlockCanvas > g.blocklyDraggable path.blocklyPath');
+  if (!path) return null;
+
+  const fill = path.getAttribute('fill') || getComputedStyle(path).fill || '';
+  const rgb = parseRgbColor(fill);
+  if (!rgb) return null;
+
+  // 緑系ブロック判定: 緑(G)が赤(R)より明らかに強い
+  if (rgb.g > rgb.r && rgb.g > rgb.b) {
+    return 'B'; // 下部：緑色ブロック群
+  }
+  // 黄色・オレンジ系ブロック判定: 赤(R)と緑(G)が高く青(B)が低い
+  return 'A'; // 上部：黄色ブロック群
+}
+
+// セパレーター座標による位置バックアップ判定
+function getFallbackGroupFromDOM(rowElement) {
+  const tb = document.querySelector('.blocklyToolboxDiv');
+  if (!tb || !rowElement) return 'A';
+  const sep = tb.querySelector('.blocklyTreeSeparator');
+  if (sep) {
+    const sepTop = sep.getBoundingClientRect().top;
+    const rowTop = rowElement.getBoundingClientRect().top;
+    if (sepTop > 0 && rowTop > sepTop) {
+      return 'B';
+    }
+  }
+  return 'A';
+}
+
 function getSavedBlockCounts() {
   try {
     const raw = localStorage.getItem('bf6-registered-block-counts');
@@ -2034,11 +2089,10 @@ function getSavedBlockCounts() {
   }
 }
 
-// 現在開いているカテゴリ名を特定（クリック記録 ＋ 選択中DOMの最深部）
-function getActiveCategoryName() {
+// 現在開いているカテゴリの「素の名前」を取得
+function getRawCategoryName() {
   const tb = document.querySelector('.blocklyToolboxDiv');
   if (tb) {
-    // 選択状態にあるDOM要素の中で最も奥にある子要素（Leafカテゴリ）を取得
     const selectedNodes = Array.from(tb.querySelectorAll('.blocklyTreeSelected, [aria-selected="true"], .blocklyToolboxSelected'));
     if (selectedNodes.length > 0) {
       let deepest = selectedNodes[0];
@@ -2055,30 +2109,40 @@ function getActiveCategoryName() {
   return currentActiveCategoryName;
 }
 
-// ツールボックス内の全カテゴリ行（親・子・孫）を取得
+// A/Bプレフィックス付きの完全キー（例: "Aプレイヤー", "Bプレイヤー"）を取得
+function getActiveCategoryFullKey() {
+  const rawName = getRawCategoryName();
+  if (!rawName) return null;
+
+  // ブロックの色から判定（最優先）、取れなければセパレーター位置
+  const tb = document.querySelector('.blocklyToolboxDiv');
+  const selectedNode = tb?.querySelector('.blocklyTreeSelected, [aria-selected="true"]');
+  const group = getFlyoutBlockColorGroup() || getFallbackGroupFromDOM(selectedNode) || 'A';
+
+  return group + rawName;
+}
+
+// 全カテゴリ行を取得
 function getToolboxCategoryRows() {
   const tb = document.querySelector('.blocklyToolboxDiv');
   if (!tb) return [];
 
-  // まず閉じている親カテゴリ（aria-expanded="false"）を展開して子カテゴリを表示
   tb.querySelectorAll('[aria-expanded="false"]').forEach(parent => {
     parent.setAttribute('aria-expanded', 'true');
     const childGroup = parent.nextElementSibling || parent.querySelector('[role="group"], .blocklyTreeChildren');
     if (childGroup) childGroup.style.display = 'block';
   });
 
-  const rows = Array.from(tb.querySelectorAll('.blocklyTreeRow, [role="treeitem"]')).filter(el => {
+  return Array.from(tb.querySelectorAll('.blocklyTreeRow, [role="treeitem"]')).filter(el => {
     if (el.closest('#bf6-toolbox-font-control-bar')) return false;
     if (el.classList.contains('blocklyTreeSeparator')) return false;
     const label = el.querySelector('.blocklyTreeLabel, [class*="label"], span') || el;
     const txt = (label.textContent || '').trim();
     return txt.length > 0 && !txt.includes('サイズ') && !txt.includes('Size');
   });
-
-  return rows;
 }
 
-// CSPエラーを起こさずに、DOMを安全に巡回して全カテゴリの正確なブロック数を集計
+// 全カテゴリを巡回し、ブロックの色から確実にA/Bを分離して保存
 async function scanAndRegisterAllCategoriesDOM() {
   const rows = getToolboxCategoryRows();
   if (rows.length === 0) return 0;
@@ -2089,30 +2153,31 @@ async function scanAndRegisterAllCategoriesDOM() {
 
   for (const row of rows) {
     const labelEl = row.querySelector('.blocklyTreeLabel, [class*="label"], span') || row;
-    const name = (labelEl.textContent || '').trim();
-    if (!name) continue;
+    const rawName = (labelEl.textContent || '').trim();
+    if (!rawName) continue;
 
-    // カテゴリをクリックしてフライアウトを開く（PointerEvent + MouseEventで確実にトリガー）
     row.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
     row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     row.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
     row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
     row.click();
 
-    // フライアウトのブロック描画を待機
-    await new Promise(r => setTimeout(r, 60));
+    await new Promise(r => setTimeout(r, 65));
 
     const flyout = document.querySelector('.blocklyFlyout');
     const blocks = flyout ? flyout.querySelectorAll('.blocklyBlockCanvas > g.blocklyDraggable').length : 0;
 
     if (blocks > 0) {
-      results[name] = blocks;
-      results[name.toLowerCase()] = blocks;
-      results[name.replace(/\s+/g, '')] = blocks;
+      // 描画されたブロックの色を直接見て A(黄) か B(緑) を決定
+      const group = getFlyoutBlockColorGroup() || getFallbackGroupFromDOM(row) || 'A';
+      const key = group + rawName;
+
+      results[key] = blocks;
+      results[key.toLowerCase()] = blocks;
+      results[key.replace(/\s+/g, '')] = blocks;
     }
   }
 
-  // 元々開いていたカテゴリに戻す
   if (prevSelected && typeof prevSelected.click === 'function') {
     prevSelected.click();
   }
@@ -2133,7 +2198,6 @@ let updateFlyoutCountNow = null;
   let observedCanvas = null;
 
   function updateFlyoutBlockCount() {
-    // ヘルプ内のカウントテキストは消去
     document.querySelectorAll(`#${HEADER_ID}`).forEach(el => {
       if (el.closest('.bf6-documentation, [class*="documentation" i], [class*="help" i], .modal, [role="dialog"]')) {
         el.remove();
@@ -2163,29 +2227,31 @@ let updateFlyoutCountNow = null;
       if (!header) {
         header = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         header.setAttribute('id', HEADER_ID);
-        header.setAttribute('x', '200');
+        header.setAttribute('x', '130'); // ★ 200から130に変更（少し左へ移動）
         header.setAttribute('y', '20');
         header.setAttribute('font-size', '13');
         header.setAttribute('font-weight', 'bold');
         header.setAttribute('fill', '#ffffff');
         header.setAttribute('pointer-events', 'none');
         flyout.appendChild(header);
+      } else {
+        header.setAttribute('x', '130'); // 既存要素の位置も即時更新
       }
 
-      // 現在開いているカテゴリ名を取得
-      const catName = getActiveCategoryName();
+      // ブロックの色からA/Bを特定して完全キーを取得（例: "Aプレイヤー" / "Bプレイヤー"）
+      const catKey = getActiveCategoryFullKey();
       const savedCounts = getSavedBlockCounts();
       let saved = undefined;
 
-      if (catName && savedCounts) {
-        saved = savedCounts[catName] ??
-          savedCounts[catName.toLowerCase()] ??
-          savedCounts[catName.replace(/\s+/g, '')];
+      if (catKey && savedCounts) {
+        saved = savedCounts[catKey] ??
+          savedCounts[catKey.toLowerCase()] ??
+          savedCounts[catKey.replace(/\s+/g, '')];
 
-        // 初回など未登録カテゴリの場合は、実際に開いた正しいブロック数を学習・保存
+        // 初回未登録の場合はブロック色に基づいた完全キーで自動保存
         if (saved === undefined && count > 0) {
-          savedCounts[catName] = count;
-          savedCounts[catName.toLowerCase()] = count;
+          savedCounts[catKey] = count;
+          savedCounts[catKey.toLowerCase()] = count;
           try {
             localStorage.setItem('bf6-registered-block-counts', JSON.stringify(savedCounts));
           } catch (_) { }
