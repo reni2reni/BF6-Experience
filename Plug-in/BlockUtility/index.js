@@ -1189,8 +1189,18 @@
         const mode = getWorkspaceWheelMode();
         if (mode === "off") return;
 
+        // 検索パネル、ミニマップ、入力フォーム、およびツールボックス・展開リスト(Flyout)上の操作は除外
         if (event.target && typeof event.target.closest === "function") {
-            if (event.target.closest("#bf6-block-search-panel") || event.target.closest("input, textarea, select")) return;
+            if (
+                event.target.closest("#bf6-block-search-panel") ||
+                event.target.closest("#bf6-minimap-panel") ||
+                event.target.closest(".blocklyToolboxDiv") ||
+                event.target.closest(".blocklyFlyout") ||
+                event.target.closest(".blocklyFlyoutScrollbar") ||
+                event.target.closest(".blocklyWidgetDiv") ||
+                event.target.closest(".blocklyDropdownMenu") ||
+                event.target.closest("input, textarea, select")
+            ) return;
         }
 
         const ws = _Blockly.getMainWorkspace && _Blockly.getMainWorkspace();
