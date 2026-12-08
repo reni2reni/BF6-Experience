@@ -1027,6 +1027,29 @@
     });
     manager.style.borderTop = '1px solid #3a4648';
     manager.style.marginTop = '3px';
+    // 7. プラグインマネージャー の直後に
+    // 追加
+    // 8. 総ブロック数登録
+    const registerBlockCounts = make(isJa ? '総ブロック数登録' : 'Register Block Counts', async () => {
+      const origText = registerBlockCounts._bf6Label.textContent;
+      registerBlockCounts._bf6Label.textContent = isJa ? '全カテゴリスキャン中...' : 'Scanning...';
+
+      // CSPに違反しない安全なDOM巡回スキャンを実行
+      const count = await scanAndRegisterAllCategoriesDOM();
+
+      registerBlockCounts._bf6Label.textContent = isJa ? `登録完了 (${count}カテゴリ)` : `Saved (${count} categories)`;
+      setTimeout(() => {
+        registerBlockCounts._bf6Label.textContent = origText;
+      }, 2000);
+
+      if (typeof updateFlyoutCountNow === 'function') {
+        updateFlyoutCountNow();
+      }
+    });
+    registerBlockCounts.style.borderTop = '1px solid #3a4648';
+    registerBlockCounts.style.marginTop = '3px';
+
+
 
     applySavedMenuOrder(sub);
     ensureMenuDragHandles(sub);
@@ -1740,9 +1763,11 @@
     function findOpenCategoryContainers(tb) {
       const containers = [];
 
-      // パターンA: 表示中の Blockly フライアウト
+      // パターンA: 表示中の Blockly フライアウト（ヘルプやドキュメント内は除外）
       const flyouts = Array.from(document.querySelectorAll('.blocklyFlyout'));
       for (const flyout of flyouts) {
+        if (flyout.closest('.bf6-documentation, [class*="documentation" i], [class*="help" i], .modal, [role="dialog"]')) continue;
+
         const style = getComputedStyle(flyout);
         const rect = flyout.getBoundingClientRect();
         if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {
@@ -1980,51 +2005,163 @@ try { localStorage.removeItem('bf6-project-menu-width'); } catch (_) {}
 
 
 // ========================================
-// Blockly Flyout ブロック数表示（スクロール対応版）
+// Blockly Flyout ブロック数表示（CSP安全スキャン ＆ 正確照合）
 // ========================================
+
+// ユーザーがクリックした実際のカテゴリ行のラベル名をピンポイント記録
+let currentActiveCategoryName = null;
+
+['pointerdown', 'mousedown', 'click'].forEach(evtName => {
+  document.addEventListener(evtName, (e) => {
+    const row = e.target.closest && e.target.closest('.blocklyToolboxDiv [role="treeitem"], .blocklyToolboxDiv .blocklyTreeRow');
+    if (row) {
+      if (row.closest('#bf6-toolbox-font-control-bar')) return;
+      const label = row.querySelector('.blocklyTreeLabel, [class*="label"], span') || row;
+      const txt = (label.textContent || '').trim();
+      if (txt && !txt.includes('サイズ') && !txt.includes('Size')) {
+        currentActiveCategoryName = txt;
+      }
+    }
+  }, true);
+});
+
+function getSavedBlockCounts() {
+  try {
+    const raw = localStorage.getItem('bf6-registered-block-counts');
+    return raw ? JSON.parse(raw) : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+// 現在開いているカテゴリ名を特定（クリック記録 ＋ 選択中DOMの最深部）
+function getActiveCategoryName() {
+  const tb = document.querySelector('.blocklyToolboxDiv');
+  if (tb) {
+    // 選択状態にあるDOM要素の中で最も奥にある子要素（Leafカテゴリ）を取得
+    const selectedNodes = Array.from(tb.querySelectorAll('.blocklyTreeSelected, [aria-selected="true"], .blocklyToolboxSelected'));
+    if (selectedNodes.length > 0) {
+      let deepest = selectedNodes[0];
+      for (const node of selectedNodes) {
+        if (deepest.contains(node)) deepest = node;
+      }
+      const label = deepest.querySelector('.blocklyTreeLabel, [class*="label"], span') || deepest;
+      const txt = (label.textContent || '').trim();
+      if (txt && !txt.includes('サイズ') && !txt.includes('Size')) {
+        return txt;
+      }
+    }
+  }
+  return currentActiveCategoryName;
+}
+
+// ツールボックス内の全カテゴリ行（親・子・孫）を取得
+function getToolboxCategoryRows() {
+  const tb = document.querySelector('.blocklyToolboxDiv');
+  if (!tb) return [];
+
+  // まず閉じている親カテゴリ（aria-expanded="false"）を展開して子カテゴリを表示
+  tb.querySelectorAll('[aria-expanded="false"]').forEach(parent => {
+    parent.setAttribute('aria-expanded', 'true');
+    const childGroup = parent.nextElementSibling || parent.querySelector('[role="group"], .blocklyTreeChildren');
+    if (childGroup) childGroup.style.display = 'block';
+  });
+
+  const rows = Array.from(tb.querySelectorAll('.blocklyTreeRow, [role="treeitem"]')).filter(el => {
+    if (el.closest('#bf6-toolbox-font-control-bar')) return false;
+    if (el.classList.contains('blocklyTreeSeparator')) return false;
+    const label = el.querySelector('.blocklyTreeLabel, [class*="label"], span') || el;
+    const txt = (label.textContent || '').trim();
+    return txt.length > 0 && !txt.includes('サイズ') && !txt.includes('Size');
+  });
+
+  return rows;
+}
+
+// CSPエラーを起こさずに、DOMを安全に巡回して全カテゴリの正確なブロック数を集計
+async function scanAndRegisterAllCategoriesDOM() {
+  const rows = getToolboxCategoryRows();
+  if (rows.length === 0) return 0;
+
+  const results = getSavedBlockCounts();
+  const tb = document.querySelector('.blocklyToolboxDiv');
+  const prevSelected = tb ? tb.querySelector('.blocklyTreeSelected, [aria-selected="true"]') : null;
+
+  for (const row of rows) {
+    const labelEl = row.querySelector('.blocklyTreeLabel, [class*="label"], span') || row;
+    const name = (labelEl.textContent || '').trim();
+    if (!name) continue;
+
+    // カテゴリをクリックしてフライアウトを開く（PointerEvent + MouseEventで確実にトリガー）
+    row.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    row.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+    row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    row.click();
+
+    // フライアウトのブロック描画を待機
+    await new Promise(r => setTimeout(r, 60));
+
+    const flyout = document.querySelector('.blocklyFlyout');
+    const blocks = flyout ? flyout.querySelectorAll('.blocklyBlockCanvas > g.blocklyDraggable').length : 0;
+
+    if (blocks > 0) {
+      results[name] = blocks;
+      results[name.toLowerCase()] = blocks;
+      results[name.replace(/\s+/g, '')] = blocks;
+    }
+  }
+
+  // 元々開いていたカテゴリに戻す
+  if (prevSelected && typeof prevSelected.click === 'function') {
+    prevSelected.click();
+  }
+
+  try {
+    localStorage.setItem('bf6-registered-block-counts', JSON.stringify(results));
+  } catch (_) { }
+
+  const uniqueCats = new Set(Object.keys(results).map(k => k.toLowerCase()));
+  return uniqueCats.size;
+}
+
+let updateFlyoutCountNow = null;
+
 (function () {
   const HEADER_ID = 'blockly-flyout-block-count';
-
   let observer = null;
   let observedCanvas = null;
 
   function updateFlyoutBlockCount() {
-    const flyout = document.querySelector('.blocklyFlyout');
-    const blockCanvas = flyout?.querySelector('.blocklyBlockCanvas');
+    // ヘルプ内のカウントテキストは消去
+    document.querySelectorAll(`#${HEADER_ID}`).forEach(el => {
+      if (el.closest('.bf6-documentation, [class*="documentation" i], [class*="help" i], .modal, [role="dialog"]')) {
+        el.remove();
+      }
+    });
 
+    const flyout = Array.from(document.querySelectorAll('.blocklyFlyout')).find(el =>
+      !el.closest('.bf6-documentation, [class*="documentation" i], [class*="help" i], .modal, [role="dialog"]')
+    );
+
+    const blockCanvas = flyout?.querySelector('.blocklyBlockCanvas');
     if (!flyout || !blockCanvas) return;
 
-    // ブロック一覧の変更だけを監視する
     if (observedCanvas !== blockCanvas) {
       if (observer) observer.disconnect();
-
-      observer = new MutationObserver(() => {
-        updateCount();
-      });
-
-      observer.observe(blockCanvas, {
-        childList: true,
-        subtree: true
-      });
-
+      observer = new MutationObserver(() => updateCount());
+      observer.observe(blockCanvas, { childList: true, subtree: true });
       observedCanvas = blockCanvas;
     }
 
     updateCount();
 
     function updateCount() {
-      const count = blockCanvas.querySelectorAll(
-        'g.blocklyDraggable'
-      ).length;
-
+      const count = blockCanvas.querySelectorAll('g.blocklyDraggable').length;
       let header = flyout.querySelector(`#${HEADER_ID}`);
 
       if (!header) {
-        header = document.createElementNS(
-          'http://www.w3.org/2000/svg',
-          'text'
-        );
-
+        header = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         header.setAttribute('id', HEADER_ID);
         header.setAttribute('x', '200');
         header.setAttribute('y', '20');
@@ -2032,22 +2169,42 @@ try { localStorage.removeItem('bf6-project-menu-width'); } catch (_) {}
         header.setAttribute('font-weight', 'bold');
         header.setAttribute('fill', '#ffffff');
         header.setAttribute('pointer-events', 'none');
-
-        // ブロック一覧の位置やtransformは変更しない
         flyout.appendChild(header);
       }
 
-      const label = `Blocks: ${count}`;
+      // 現在開いているカテゴリ名を取得
+      const catName = getActiveCategoryName();
+      const savedCounts = getSavedBlockCounts();
+      let saved = undefined;
 
-      // 内容が変わったときだけ更新する
-      if (header.textContent !== label) {
-        header.textContent = label;
+      if (catName && savedCounts) {
+        saved = savedCounts[catName] ??
+          savedCounts[catName.toLowerCase()] ??
+          savedCounts[catName.replace(/\s+/g, '')];
+
+        // 初回など未登録カテゴリの場合は、実際に開いた正しいブロック数を学習・保存
+        if (saved === undefined && count > 0) {
+          savedCounts[catName] = count;
+          savedCounts[catName.toLowerCase()] = count;
+          try {
+            localStorage.setItem('bf6-registered-block-counts', JSON.stringify(savedCounts));
+          } catch (_) { }
+          saved = count;
+        }
+      }
+
+      if (saved !== undefined) {
+        const isDiff = count !== saved;
+        // 異なる場合は赤字(#ff4d4f)、一致している場合は水色(#88ccee)
+        const color = isDiff ? '#ff4d4f' : '#88ccee';
+        header.innerHTML = `Blocks: ${count} <tspan fill="${color}">(${saved})</tspan>`;
+      } else {
+        header.textContent = `Blocks: ${count}`;
       }
     }
   }
 
+  updateFlyoutCountNow = updateFlyoutBlockCount;
   updateFlyoutBlockCount();
-
-  // フライアウトが作り直された場合にも対応
-  setInterval(updateFlyoutBlockCount, 1000);
+  setInterval(updateFlyoutBlockCount, 250);
 })();
